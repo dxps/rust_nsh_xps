@@ -11,6 +11,7 @@ crate-type = ["lib", "cdylib"]
 
 [dependencies]
 anytrack-core.workspace = true
+chrono.workspace = true
 env_logger.workspace = true
 nsh-core.workspace = true
 nsh-base.workspace = true

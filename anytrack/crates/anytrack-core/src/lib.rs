@@ -7,4 +7,4 @@ pub mod store;
 
 pub use category::{Category, CategoryId};
 pub use entry::{Entry, EntryId, EntryKind, Money, TimeSpan};
-pub use store::{InMemoryStore, Store, StoreError};
+pub use store::{CategoryTotals, InMemoryStore, Store, StoreError, summarize};

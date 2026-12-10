@@ -15,7 +15,10 @@
 
 use std::str::FromStr;
 
-use anytrack_core::{Category, CategoryId, Entry, EntryId, EntryKind, Money, TimeSpan};
+use anytrack_core::{
+    Category, CategoryId, CategoryTotals, Entry, EntryId, EntryKind, Money, TimeSpan, summarize,
+};
+use chrono::{DateTime, Duration, Utc};
 use nsh_base::{button, theme};
 use nsh_core::{
     element::desktop::window as app_window, element::input, prelude::*, storage::Storage,
@@ -116,6 +119,41 @@ impl KindTab {
     }
 }
 
+// ---- summary period --------------------------------------------------------
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Period {
+    All,
+    Today,
+    Week,
+    Month,
+}
+
+impl Period {
+    fn label(self) -> &'static str {
+        match self {
+            Period::All => "All",
+            Period::Today => "Today",
+            Period::Week => "Week",
+            Period::Month => "Month",
+        }
+    }
+
+    /// Whether `at` falls inside this period. `Today` compares UTC
+    /// calendar days — close enough for a first pass; users in non-UTC
+    /// timezones may see a day-boundary offset. `Week` / `Month` are
+    /// rolling 7- and 30-day windows ending at `now`.
+    fn includes(self, at: DateTime<Utc>) -> bool {
+        let now = Utc::now();
+        match self {
+            Period::All => true,
+            Period::Today => at.date_naive() == now.date_naive(),
+            Period::Week => at >= now - Duration::days(7),
+            Period::Month => at >= now - Duration::days(30),
+        }
+    }
+}
+
 // ---- root component --------------------------------------------------------
 
 #[component]
@@ -137,6 +175,7 @@ pub fn App() -> impl IntoElement {
             .gap_6()
             .child(text("AnyTrack").text_2xl())
             .child(entry_form())
+            .child(summary_card())
             .child(entries_list())
     };
     app_window().id("main").title("AnyTrack").content(content)
@@ -268,6 +307,108 @@ fn category_chips(selected: Signal<Option<CategoryId>>) -> impl IntoElement {
                     }),
                 ),
         );
+    }
+    row
+}
+
+// ---- summary card ----------------------------------------------------------
+
+fn summary_card() -> impl IntoElement {
+    let period = signal(Period::All);
+    view()
+        .flex_col()
+        .gap_3()
+        .p_4()
+        .bg(rgb(0xffffff))
+        .rounded(px(8.0))
+        .border_1()
+        .border_color(rgb(0xe5e7eb))
+        .child(text("Summary").text_lg())
+        .child(period_tabs(period))
+        .child(view().flex_col().gap_2().child(each(
+            move || {
+                state().with(|s| {
+                    let p = period.get();
+                    let totals = summarize(
+                        s.entries
+                            .iter()
+                            .filter(|e| p.includes(e.at))
+                            .cloned(),
+                    );
+                    // Keep category order stable (seeded order), and only
+                    // include categories with something to show in this
+                    // period.
+                    s.categories
+                        .iter()
+                        .filter_map(|c| totals.get(&c.id).map(|t| (c.clone(), t.clone())))
+                        .collect::<Vec<_>>()
+                })
+            },
+            |(c, _): &(Category, CategoryTotals)| c.id,
+            |row: ReadSignal<(Category, CategoryTotals)>, _| {
+                let (c, t) = row.get();
+                summary_row(&c, &t)
+            },
+        )))
+}
+
+fn period_tabs(period: Signal<Period>) -> impl IntoElement {
+    let periods = [Period::All, Period::Today, Period::Week, Period::Month];
+    let mut row = view().flex_row().gap_2();
+    for p in periods {
+        row = row.child(
+            button()
+                .selected(move || period.get() == p)
+                .on_press(move || period.set(p))
+                .px_3()
+                .py_1()
+                .rounded(px(6.0))
+                .border_1()
+                .border_color(rgb(0xd1d5db))
+                .selected_style(|s| s.bg(rgb(0x111827)).border_color(rgb(0x111827)))
+                .child(
+                    text(p.label()).text_color(move || {
+                        if period.get() == p {
+                            rgb(0xffffff)
+                        } else {
+                            rgb(0x111827)
+                        }
+                    }),
+                ),
+        );
+    }
+    row
+}
+
+fn summary_row(c: &Category, t: &CategoryTotals) -> impl IntoElement {
+    let mut lines: Vec<String> = Vec::new();
+    if t.time.seconds > 0 {
+        lines.push(format!("Time: {}", format_duration(t.time)));
+    }
+    if !t.money.is_empty() {
+        let joined = t
+            .money
+            .iter()
+            .map(|(cur, amt)| format!("{amt} {cur}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        lines.push(format!("Money: {joined}"));
+    }
+    if t.count > 0 {
+        lines.push(format!("Count: {}", t.count));
+    }
+    let mut row = view()
+        .flex_col()
+        .gap_1()
+        .px_3()
+        .py_2()
+        .bg(rgb(0xf9fafb))
+        .border_1()
+        .border_color(rgb(0xe5e7eb))
+        .rounded(px(6.0))
+        .child(text(c.name.clone()));
+    for line in lines {
+        row = row.child(text(line).text_color(rgb(0x4b5563)));
     }
     row
 }
