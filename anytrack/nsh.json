@@ -1,0 +1,7 @@
+{
+  "name": "AnyTrack",
+  "id": "dev.dxps.anytrack",
+  "appearance": "system",
+  "rust": "crates/anytrack-app",
+  "root": "App"
+}

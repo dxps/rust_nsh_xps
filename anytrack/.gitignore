@@ -1,0 +1,7 @@
+/target
+.DS_Store
+.nsh/
+.nsh-cache/
+build/
+dist/
+*.log
