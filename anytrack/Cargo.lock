@@ -109,6 +109,8 @@ dependencies = [
  "nsh-base",
  "nsh-core",
  "rust_decimal",
+ "serde",
+ "serde_json",
  "uuid",
 ]
 

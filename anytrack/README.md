@@ -139,4 +139,4 @@ is safe for everything but `index.html`.
 - [ ] SQLite store (swap behind the same trait, e.g. `rusqlite`)
 - [ ] Richer summaries (by day / week / month, per currency)
 - [ ] Import / export (CSV, JSON)
-- [ ] Persist in the browser (IndexedDB or `localStorage`) for the web target
+- [x] Persist in the browser (`localStorage` via NSH's `Storage` API)

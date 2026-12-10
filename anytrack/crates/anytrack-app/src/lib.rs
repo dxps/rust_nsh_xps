@@ -6,13 +6,25 @@
 //! [`global::<AppState>()`] so the form and the list share one source of
 //! truth; the `#[native_module]` fn registers [`App`] so NSH can resolve
 //! `"root": "App"` from `nsh.json`.
+//!
+//! State is persisted via NSH's cross-platform `Storage` API, which on
+//! the web target is backed by the browser's `localStorage` (inspectable
+//! in DevTools under **Application → Local Storage** on the dev
+//! origin). The whole `AppState` is stored as one JSON blob under
+//! [`STORAGE_KEY`]; an [`effect`] re-saves it on every state change.
 
 use std::str::FromStr;
 
 use anytrack_core::{Category, CategoryId, Entry, EntryId, EntryKind, Money, TimeSpan};
 use nsh_base::{button, theme};
-use nsh_core::{element::desktop::window as app_window, element::input, prelude::*};
+use nsh_core::{
+    element::desktop::window as app_window, element::input, prelude::*, storage::Storage,
+};
 use rust_decimal::Decimal;
+use serde::{Deserialize, Serialize};
+
+/// localStorage key for the single serialized `AppState` blob.
+const STORAGE_KEY: &str = "anytrack.state.v1";
 
 // ---- native module ---------------------------------------------------------
 
@@ -25,17 +37,21 @@ fn native(registry: &mut Registry) {
 // ---- global state ----------------------------------------------------------
 
 /// All shared UI state: the seeded categories and the entries the user
-/// has added, newest-first. `Default` seeds on first read (NSH builds the
-/// global lazily via `Default::default()`), which matches `tasks-rs`'s
-/// store pattern.
-#[derive(Clone)]
+/// has added, newest-first.
+///
+/// `Default` is NSH's lazy initializer for `global::<AppState>()` — on
+/// first access it tries to restore from `Storage` and falls back to the
+/// seeded state. Malformed JSON (schema change, user tampering) is
+/// ignored silently so the app never fails to boot; the seed replaces it
+/// at the next write.
+#[derive(Clone, Serialize, Deserialize)]
 struct AppState {
     categories: Vec<Category>,
     entries: Vec<Entry>,
 }
 
-impl Default for AppState {
-    fn default() -> Self {
+impl AppState {
+    fn seeded() -> Self {
         let categories = [
             ("Work", "#3b82f6"),
             ("Personal", "#10b981"),
@@ -52,8 +68,25 @@ impl Default for AppState {
     }
 }
 
+impl Default for AppState {
+    fn default() -> Self {
+        Storage::get_item(STORAGE_KEY)
+            .and_then(|json| serde_json::from_str::<AppState>(&json).ok())
+            .unwrap_or_else(Self::seeded)
+    }
+}
+
 fn state() -> Signal<AppState> {
     global::<AppState>()
+}
+
+/// Serializes the current state and writes it to `Storage`; silently
+/// ignored on quota failures (we can't recover in-flight anyway).
+fn persist() {
+    let json = state().with(|s| serde_json::to_string(s).ok());
+    if let Some(json) = json {
+        let _ = Storage::set_item(STORAGE_KEY, json);
+    }
 }
 
 // ---- form state ------------------------------------------------------------
@@ -87,6 +120,13 @@ impl KindTab {
 
 #[component]
 pub fn App() -> impl IntoElement {
+    // Re-serialize and save on every AppState change. `state().with(...)`
+    // subscribes to the signal, so this runs again each time the store
+    // mutates (add_entry, future edit/remove). The first firing writes
+    // the initial state — seeded on a fresh browser, or the restored
+    // blob — which is harmless and idempotent.
+    effect(|| persist());
+
     let content = || {
         view()
             .flex_1()
