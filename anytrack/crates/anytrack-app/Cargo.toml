@@ -13,11 +13,17 @@ crate-type = ["lib", "cdylib"]
 anytrack-core.workspace = true
 env_logger.workspace = true
 nsh-core.workspace = true
+nsh-base.workspace = true
+rust_decimal.workspace = true
 
-# On wasm32-unknown-unknown, `uuid` needs an explicit randomness source
-# (it won't compile otherwise). The `js` feature wires v4 to the
-# browser's `crypto.getRandomValues` via `js-sys` / `wasm-bindgen`.
-# Cargo unifies features across the graph, so this also turns `js` on
-# for the `uuid` pulled in by `anytrack-core`.
+# On wasm32-unknown-unknown:
+# - `uuid` needs an explicit randomness source. The `js` feature wires
+#   v4 to the browser's `crypto.getRandomValues` via `js-sys`.
+# - `chrono::Utc::now()` otherwise calls `SystemTime::now()`, which is
+#   unimplemented on this target and panics at runtime. The `wasmbind`
+#   feature routes it through `js_sys::Date.now()`.
+# Cargo unifies features across the graph, so bumping them here also
+# turns them on for the copies pulled in by `anytrack-core`.
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 uuid = { workspace = true, features = ["js"] }
+chrono = { workspace = true, features = ["wasmbind"] }

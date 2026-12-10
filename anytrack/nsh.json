@@ -2,6 +2,7 @@
   "name": "AnyTrack",
   "id": "dev.dxps.anytrack",
   "appearance": "system",
+  "icon": "icon.png",
   "rust": "crates/anytrack-app",
   "root": "App"
 }

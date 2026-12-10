@@ -9,21 +9,18 @@ Web UI built with [NSH](https://nsh.dev) (Longbridge's Rust-native UI framework,
 ```
 anytrack/
 ├── Cargo.toml                   # Cargo workspace
-├── nsh.json                     # NSH app manifest
+├── nsh.json                     # NSH app manifest (name, id, icon, root)
+├── icon.png                     # App icon (NSH generates favicon sizes from it)
+├── rust-toolchain.toml          # Pins stable + wasm target + llvm-tools-preview
 └── crates/
     ├── anytrack-core/           # Pure-Rust domain & store (no NSH)
     │   └── src/
     │       ├── entry.rs         # Entry + EntryKind (Time | Money | Count)
     │       ├── category.rs      # Category
     │       └── store.rs         # In-memory Store behind a trait
-    └── anytrack-app/            # NSH UI (web app, components, nav)
+    └── anytrack-app/            # NSH UI (web app)
         └── src/
-            ├── lib.rs           # #[native_module] + App root
-            ├── shell.rs         # App chrome
-            ├── nav.rs           # NavStack wiring
-            ├── entry_list.rs    # List of tracked entries
-            ├── entry_form.rs    # New-entry form
-            └── summary.rs       # Totals by category / period
+            └── lib.rs           # #[native_module], App root, add-entry form, entries list
 ```
 
 The split lets the core crate compile and test with vanilla `cargo` on any
@@ -40,13 +37,10 @@ machine, while the UI crate needs the NSH toolchain to serve the web build.
 - **`llvm-ar` on `PATH`.** NSH's wasm build calls `llvm-ar` (see
   `AR_wasm32_unknown_unknown=llvm-ar` in its Cargo config) to pack native
   deps such as `zstd-sys`. Apple's Xcode CLT ships `ar` but no `llvm-ar`,
-  and most Linux distros don't put it on `PATH` by default either. Pick one
-  of the options below.
-
-  **Cross-platform (recommended): use the one bundled with Rust.**
-  `rust-toolchain.toml` already requests the `llvm-tools-preview` component,
-  so rustup installs `llvm-ar` into the toolchain's sysroot. Put that
-  directory on `PATH`:
+  and most Linux distros don't put it on `PATH` by default either. Use the
+  one bundled with Rust: `rust-toolchain.toml` already requests the
+  `llvm-tools-preview` component, so rustup installs `llvm-ar` into the
+  toolchain's sysroot. Put that directory on `PATH`:
 
   ```bash
   export PATH="$(rustc --print sysroot)/lib/rustlib/$(rustc -vV | sed -n 's/^host: //p')/bin:$PATH"
@@ -54,34 +48,6 @@ machine, while the UI crate needs the NSH toolchain to serve the web build.
 
   Add that line to your shell rc (`~/.zshrc` on macOS default, `~/.bashrc`
   on most Linux shells). Verify with `command -v llvm-ar`.
-
-  **macOS (Homebrew alternative).** A full LLVM from Homebrew works too:
-
-  ```bash
-  brew install llvm
-  export PATH="$(brew --prefix llvm)/bin:$PATH"
-  ```
-
-  Apple Silicon installs under `/opt/homebrew/opt/llvm/bin`, Intel under
-  `/usr/local/opt/llvm/bin`; the `brew --prefix` form handles both.
-
-  **Linux (distro packages).** Install LLVM through your package manager:
-
-  ```bash
-  # Debian / Ubuntu
-  sudo apt install llvm
-  # Fedora / RHEL
-  sudo dnf install llvm
-  # Arch
-  sudo pacman -S llvm
-  # Alpine
-  sudo apk add llvm
-  ```
-
-  Debian/Ubuntu's `llvm` package installs versioned binaries
-  (`llvm-ar-18`, etc.); either symlink `llvm-ar` into `~/.local/bin` or
-  use the rustup sysroot option above, which already exposes a plain
-  `llvm-ar` name.
 - **NSH CLI** (`v0.9.0` or newer), installed and on your `PATH`. Pick one:
   - install script: `curl -fsSL https://nsh.dev/install.sh | sh`
   - Homebrew: `brew install longbridge/tap/nsh`
@@ -119,6 +85,50 @@ lands — see the roadmap).
 
 The first build pulls the `nsh-*` crates from <https://github.com/longbridge/nsh>
 at the `v0.9.0` tag and compiles the WebAssembly bundle, which takes a while.
+
+<br/>
+
+## Release build
+
+The dev server at `nsh run` ships a ~30 MB wasm bundle with hot-reload
+scaffolding and debug symbols. For a shippable site, use `nsh package`,
+again from the **parent** of this folder:
+
+```bash
+cd ..                           # parent of anytrack/
+nsh package anytrack --target web
+```
+
+This emits a hashed static site to `anytrack/.nsh/out/`:
+`index.html`, `nsh.js`, the release `nsh.wasm`, the `/icons/*.png`
+favicons auto-generated from [`icon.png`](icon.png) (declared in
+[`nsh.json`](nsh.json)), and `manifest.webmanifest`. Every file except
+`index.html` is content-hashed, so a static host can cache them forever.
+There is no `--release` flag — `nsh package` is always a release build
+(minified, debug info stripped).
+
+Useful flags:
+- `--run` serves the result locally once it's built and prints the
+  address — one command from source to a browsable release build.
+- `-o <dir>` picks a different output directory (default `.nsh/out`).
+- `--asset-url <URL>` rewrites asset references for a CDN
+  (e.g. `https://cdn.example.com/anytrack/`); `index.html` still goes to
+  the page's address.
+
+### Serve the release build
+
+With `--run` NSH serves it itself. To serve the already-built
+`anytrack/.nsh/out/` with any static web server, for example:
+
+```bash
+cd anytrack/.nsh/out
+python3 -m http.server 8080     # or: npx serve -l 8080, caddy file-server, nginx, …
+```
+
+Then open <http://127.0.0.1:8080>. In production, drop `anytrack/.nsh/out/`
+on any static host (Netlify, Cloudflare Pages, S3+CloudFront, nginx,
+Caddy) — the hashed filenames mean a long `Cache-Control: max-age`
+is safe for everything but `index.html`.
 
 <br/>
 
