@@ -29,12 +29,12 @@ env_logger = "0.11"
 log = "0.4"
 
 # UI (NSH, Rust-only). Pinned to v0.9.0 per https://github.com/longbridge/nsh/releases.
-# These are git deps because the nsh workspace exposes its crates through its own Cargo workspace.
-nsh-base = { git = "https://github.com/longbridge/nsh", tag = "v0.9.0" }
+# nsh-core is the base dependency; add `nsh-base` (widgets: Button, NavStack,
+# NumberInput, Toolbar, Dialog, …) when you wire up the entry form, nav and
+# summary pages. The `nsh` CLI handles the wasm target; no desktop platform
+# crates are pulled in.
 nsh-core = { git = "https://github.com/longbridge/nsh", tag = "v0.9.0" }
-nsh-platform-linux = { git = "https://github.com/longbridge/nsh", tag = "v0.9.0" }
-nsh-platform-macos = { git = "https://github.com/longbridge/nsh", tag = "v0.9.0" }
-nsh-platform-windows = { git = "https://github.com/longbridge/nsh", tag = "v0.9.0" }
+nsh-base = { git = "https://github.com/longbridge/nsh", tag = "v0.9.0" }
 
 [profile.release]
 lto = "thin"

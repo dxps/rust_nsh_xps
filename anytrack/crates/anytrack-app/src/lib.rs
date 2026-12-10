@@ -1,44 +1,46 @@
 //! NSH entry point for AnyTrack.
 //!
-//! The `nsh` CLI reads `nsh.json`, loads this crate's `native_module`, and
-//! mounts `App` as the root component. The real work happens in the sibling
-//! modules; this file just wires them together.
-
-use nsh_base::prelude::*;
-use nsh_core::prelude::*;
+//! Minimal scaffold: one `App` component mounts a window, seeds the
+//! in-memory store with four categories and lists their names. The UI is
+//! purposely small — grow it (entry list, new-entry form, summary) once
+//! this baseline runs with `nsh run anytrack --target web`.
 
 use anytrack_core::{Category, InMemoryStore, Store};
-
-mod entry_form;
-mod entry_list;
-mod nav;
-mod shell;
-mod summary;
+use nsh_core::{element::desktop::window as app_window, prelude::*};
 
 #[native_module("anytrack/native")]
 fn native(registry: &mut Registry) {
     let _ = env_logger::try_init();
+    // Register `App` so NSH can resolve `"root": "App"` from nsh.json.
     registry.register::<App>();
 }
 
-/// Root component. Builds the single app window and hands its body to `shell`.
 #[component]
 pub fn App() -> impl IntoElement {
-    let store = use_state(|| {
-        let s = InMemoryStore::new();
-        seed(&s);
-        s
-    });
+    let store = InMemoryStore::new();
+    seed(&store);
+    let categories = store.categories().unwrap_or_default();
 
-    let content = view()
-        .flex_1()
-        .bg(theme().background)
-        .child(shell::shell(store.clone()));
+    let content = move || {
+        view()
+            .flex_1()
+            .flex_col()
+            .bg(rgb(0xf3f4f6))
+            .text_color(rgb(0x111827))
+            .p_6()
+            .gap_2()
+            .child(text("AnyTrack").text_2xl())
+            .children(
+                categories
+                    .iter()
+                    .map(|c| text(c.name.clone()))
+                    .collect::<Vec<_>>(),
+            )
+    };
 
     app_window().id("main").title("AnyTrack").content(content)
 }
 
-/// Starter data so the first run isn't empty.
 fn seed(store: &InMemoryStore) {
     for (name, color) in [
         ("Work", "#3b82f6"),
