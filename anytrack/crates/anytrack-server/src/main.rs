@@ -42,7 +42,9 @@ use axum::{
     routing::{get, get_service},
 };
 use clap::Parser;
-use tower_http::{cors::CorsLayer, services::ServeDir, trace::TraceLayer};
+use tower_http::{
+    classify::ServerErrorsFailureClass, cors::CorsLayer, services::ServeDir, trace::TraceLayer,
+};
 
 #[derive(Parser, Debug)]
 #[command(about = "AnyTrack backend: SQLite persistence + static file serving")]
@@ -134,9 +136,27 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         app.fallback_service(static_service)
     };
 
+    // tower-http's default on_failure logs every 5xx at ERROR. In dev
+    // with --proxy-to, that floods the log when nsh is briefly down:
+    // every WebSocket reconnect + every asset refetch is a 502 Bad
+    // Gateway. Keep the ERROR for real backend failures; drop the
+    // proxy's 502s to DEBUG, where you can opt in with RUST_LOG.
+    let trace_layer = TraceLayer::new_for_http().on_failure(
+        |class: ServerErrorsFailureClass, latency: std::time::Duration, _span: &tracing::Span| {
+            match class {
+                ServerErrorsFailureClass::StatusCode(StatusCode::BAD_GATEWAY) => {
+                    tracing::debug!(?latency, "proxy upstream unreachable (502)");
+                }
+                other => {
+                    tracing::error!(classification = ?other, ?latency, "response failed");
+                }
+            }
+        },
+    );
+
     let app = app
         .layer(CorsLayer::permissive())
-        .layer(TraceLayer::new_for_http());
+        .layer(trace_layer);
 
     let addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1)), args.port);
     let listener = tokio::net::TcpListener::bind(addr).await?;
