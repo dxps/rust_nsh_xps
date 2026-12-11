@@ -4,6 +4,7 @@ members = [
     "crates/anytrack-core",
     "crates/anytrack-app",
     "crates/anytrack-sqlite",
+    "crates/anytrack-server",
 ]
 
 [workspace.package]
@@ -13,45 +14,60 @@ license = "MIT OR Apache-2.0"
 publish = false
 
 [workspace.dependencies]
+# Every third-party dep below is pinned to an exact version with
+# `=MAJOR.MINOR.PATCH` so a stray `cargo update` cannot shift anything
+# under us; bump each one deliberately. The `wasm-bindgen` pin also has
+# to match the `wasm-bindgen-cli` version in the README's Prerequisites.
+
 # Internal
 anytrack-core = { path = "crates/anytrack-core" }
+anytrack-sqlite = { path = "crates/anytrack-sqlite" }
 
 # Pure-Rust domain
-chrono = { version = "0.4", default-features = false, features = ["clock", "serde"] }
-rust_decimal = { version = "1", default-features = false, features = ["serde", "std"] }
-rust_decimal_macros = "1"
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
-thiserror = "2"
-uuid = { version = "1", features = ["v4", "serde"] }
+chrono = { version = "=0.4.45", default-features = false, features = ["clock", "serde"] }
+rust_decimal = { version = "=1.43.0", default-features = false, features = ["serde", "std"] }
+rust_decimal_macros = "=1.40.0"
+serde = { version = "=1.0.230", features = ["derive"] }
+serde_json = "=1.0.157"
+thiserror = "=2.0.21"
+uuid = { version = "=1.29.3", features = ["v4", "v5", "serde"] }
 
 # Logging
-env_logger = "0.11"
-log = "0.4"
+env_logger = "=0.11.13"
+log = "=0.4.35"
 
 # Native SQLite backend for `Store`, used only by the `anytrack-sqlite`
 # crate. `bundled` compiles the C sqlite3 sources with the crate so there
 # is no system dependency on libsqlite3 / headers; the first native build
 # therefore takes a while. Not available on wasm32 — the web app stays on
-# NSH's localStorage-backed state.
-rusqlite = { version = "0.37", features = ["bundled"] }
+# NSH's localStorage-backed state (plus backend sync when a server is up).
+rusqlite = { version = "=0.44.0", features = ["bundled"] }
+
+# Backend service (anytrack-server): axum on tokio, plus tower-http for
+# static file serving and permissive CORS so an `nsh run` dev session on
+# :8790 can still reach the API on :8080.
+axum = "=0.8.9"
+tokio = { version = "=1.54.1", features = ["rt-multi-thread", "macros", "signal"] }
+tower-http = { version = "=0.7.1", features = ["fs", "cors", "trace"] }
+tracing = "=0.1.44"
+tracing-subscriber = { version = "=0.3.23", features = ["env-filter"] }
+clap = { version = "=4.6.10", features = ["derive"] }
 
 # UI (NSH, Rust-only). Pinned to v0.9.0 per https://github.com/longbridge/nsh/releases.
-# nsh-core is the base dependency; add `nsh-base` (widgets: Button, NavStack,
-# NumberInput, Toolbar, Dialog, …) when you wire up the entry form, nav and
-# summary pages. The `nsh` CLI handles the wasm target; no desktop platform
-# crates are pulled in.
+# nsh-core is the base dependency; `nsh-base` carries the widget set
+# (Button, NavStack, NumberInput, Toolbar, Dialog, …). The `nsh` CLI
+# handles the wasm target; no desktop platform crates are pulled in.
 nsh-core = { git = "https://github.com/longbridge/nsh", tag = "v0.9.0" }
 nsh-base = { git = "https://github.com/longbridge/nsh", tag = "v0.9.0" }
 
-# wasm32 browser glue: used in anytrack-app to trigger a file download for
-# JSON/CSV export (NSH has `pick_files` for upload but no download primitive,
-# so we fall back to creating a Blob URL and clicking an <a> element). Pinned
-# to the wasm-bindgen minor that nsh already pulls in — the CLI (0.2.130) and
-# the runtime crate must match exactly; see the README's Prerequisites.
+# wasm32 browser glue: anytrack-app uses these to trigger file downloads
+# for JSON/CSV export and to call the backend over `fetch`. `wasm-bindgen`
+# must match the `wasm-bindgen-cli` version EXACTLY — down to the patch,
+# per the README's Prerequisites.
 wasm-bindgen = "=0.2.130"
-web-sys = "0.3"
-js-sys = "0.3"
+wasm-bindgen-futures = "=0.4.80"
+web-sys = "=0.3.107"
+js-sys = "=0.3.107"
 
 [profile.release]
 lto = "thin"

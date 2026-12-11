@@ -5,3 +5,8 @@
 build/
 dist/
 *.log
+
+# SQLite files produced by the backend + its WAL/SHM sidecars.
+*.db
+*.db-wal
+*.db-shm

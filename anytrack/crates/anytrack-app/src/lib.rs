@@ -29,6 +29,8 @@ use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 
 mod io;
+#[cfg(target_arch = "wasm32")]
+mod net;
 
 /// localStorage key for the single serialized `AppState` blob.
 const STORAGE_KEY: &str = "anytrack.state.v1";
@@ -57,6 +59,14 @@ struct AppState {
     entries: Vec<Entry>,
 }
 
+/// Namespace UUID used to derive deterministic ids for the seeded
+/// categories. Picking a fixed namespace means "Work" always resolves
+/// to the same `CategoryId` on every device, so the frontend's first
+/// boot and the backend's first bootstrap don't fight over a brand-new
+/// random id on each reload.
+const SEED_NAMESPACE: uuid::Uuid =
+    uuid::Uuid::from_bytes([0xa2, 0x7f, 0xa4, 0xbc, 0x3b, 0x6d, 0x4f, 0x1c, 0x9a, 0x44, 0x1d, 0x7e, 0xf0, 0x11, 0x2a, 0x33]);
+
 impl AppState {
     fn seeded() -> Self {
         let categories = [
@@ -66,7 +76,11 @@ impl AppState {
             ("Groceries", "#f59e0b"),
         ]
         .into_iter()
-        .map(|(name, color)| Category::new(name, color))
+        .map(|(name, color)| Category {
+            id: CategoryId(uuid::Uuid::new_v5(&SEED_NAMESPACE, name.as_bytes())),
+            name: name.to_string(),
+            color: color.to_string(),
+        })
         .collect();
         Self {
             categories,
@@ -87,14 +101,89 @@ fn state() -> Signal<AppState> {
     global::<AppState>()
 }
 
+/// Whether we've seen a live backend during this session. Flipped on
+/// after a successful `GET /api/state` (data or empty); once true,
+/// [`persist`] also fires a best-effort `PUT`. Lives in `global::<_>()`
+/// so helpers can read it without plumbing a signal through every call.
+#[derive(Clone, Copy, Default)]
+struct BackendAvailable(bool);
+
+fn backend_available() -> Signal<BackendAvailable> {
+    global::<BackendAvailable>()
+}
+
 /// Serializes the current state and writes it to `Storage`; silently
-/// ignored on quota failures (we can't recover in-flight anyway).
+/// ignored on quota failures (we can't recover in-flight anyway). When
+/// the backend has been seen alive this session, also fire a best-effort
+/// `PUT /api/state` so SQLite stays in sync.
 fn persist() {
-    let json = state().with(|s| serde_json::to_string(s).ok());
-    if let Some(json) = json {
-        let _ = Storage::set_item(STORAGE_KEY, json);
+    // One `state().with(...)` call: subscribes to state once and
+    // captures both the localStorage blob and the Snapshot the backend
+    // expects. Doing two separate reads would subscribe twice and add
+    // a harmless but wasteful rerun on every change.
+    let (json, _snapshot) = state().with(|s| {
+        let json = serde_json::to_string(s).ok();
+        let snap = anytrack_core::Snapshot::new(s.categories.clone(), s.entries.clone());
+        (json, snap)
+    });
+    let Some(json) = json else { return };
+    let _ = Storage::set_item(STORAGE_KEY, json);
+    #[cfg(target_arch = "wasm32")]
+    {
+        // `get_untracked` on purpose: a change in `backend_available`
+        // should not re-trigger persist (the state hasn't changed, and
+        // we'd double-PUT on every boot).
+        if backend_available().with_untracked(|b| b.0) {
+            spawn(async move {
+                if let Err(e) = net::put_state(_snapshot).await {
+                    log::warn!("backend PUT failed: {e}");
+                }
+            });
+        }
     }
 }
+
+/// Returns a Snapshot of the current AppState, ready for an API PUT or
+/// JSON export. Only the wasm `boot_sync` path calls this today; keep
+/// it `cfg`-gated to that target so the host build has no dead code.
+#[cfg(target_arch = "wasm32")]
+fn current_snapshot() -> anytrack_core::Snapshot {
+    state()
+        .with_untracked(|s| anytrack_core::Snapshot::new(s.categories.clone(), s.entries.clone()))
+}
+
+#[cfg(target_arch = "wasm32")]
+fn boot_sync() {
+    spawn(async move {
+        match net::get_state().await {
+            net::LoadOutcome::Loaded(snap) => {
+                state().update(|s| {
+                    s.categories = snap.categories;
+                    s.entries = snap.entries;
+                });
+                backend_available().set(BackendAvailable(true));
+                log::info!("backend loaded: synced local state");
+            }
+            net::LoadOutcome::EmptyBackend => {
+                backend_available().set(BackendAvailable(true));
+                // Push the seeded/localStorage state so the backend has
+                // something to serve on the next boot.
+                let snap = current_snapshot();
+                if let Err(e) = net::put_state(snap).await {
+                    log::warn!("initial bootstrap PUT failed: {e}");
+                } else {
+                    log::info!("backend was empty: bootstrapped from local state");
+                }
+            }
+            net::LoadOutcome::Unavailable => {
+                log::info!("backend unavailable: staying in local-only mode");
+            }
+        }
+    });
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn boot_sync() {}
 
 // ---- form state ------------------------------------------------------------
 
@@ -174,6 +263,14 @@ pub fn App() -> impl IntoElement {
     // the initial state — seeded on a fresh browser, or the restored
     // blob — which is harmless and idempotent.
     effect(|| persist());
+
+    // Kick off a one-shot backend sync. On success it may replace the
+    // seeded/localStorage state with whatever the SQLite backend holds
+    // (or bootstrap the backend from the local state when the backend
+    // is empty). After the sync completes, `backend_available` flips to
+    // true and `persist()` starts PUT-ing changes too. See net.rs for
+    // how the URL and port are computed.
+    boot_sync();
 
     let content = || {
         view()

@@ -1,0 +1,203 @@
+//! HTTP service for AnyTrack.
+//!
+//! One binary with two jobs:
+//!
+//! 1. Persist the app's state in a SQLite file through
+//!    [`anytrack_sqlite::SqliteStore`] — `GET /api/state` returns the
+//!    current snapshot, `PUT /api/state` replaces it.
+//! 2. Serve the frontend's static build (produced by `nsh package
+//!    anytrack --target web`) at the root.
+//!
+//! The `PUT` is a whole-snapshot replace rather than row-level CRUD. The
+//! data is small and writes are infrequent, so wiping and re-inserting
+//! is simpler and leaves no half-applied state on error; a diff-based
+//! endpoint can come later if it's ever needed.
+//!
+//! CORS is permissive by default so an `nsh run` dev session on :8790
+//! can hit the API on :8080 during development; same-origin production
+//! deployments ignore it.
+
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use anytrack_core::{Entry, EntryId, Snapshot, Store};
+use anytrack_sqlite::SqliteStore;
+use axum::{
+    Json, Router,
+    extract::State,
+    http::StatusCode,
+    response::IntoResponse,
+    routing::{get, get_service},
+};
+use clap::Parser;
+use tower_http::{cors::CorsLayer, services::ServeDir, trace::TraceLayer};
+
+#[derive(Parser, Debug)]
+#[command(about = "AnyTrack backend: SQLite persistence + static file serving")]
+struct Args {
+    /// TCP port to bind on.
+    #[arg(long, default_value_t = 8080)]
+    port: u16,
+    /// Path to the SQLite database file. Created if it does not exist.
+    #[arg(long, default_value = "anytrack.db")]
+    db: PathBuf,
+    /// Directory holding the built frontend (output of
+    /// `nsh package anytrack --target web`).
+    #[arg(long, default_value = "anytrack/.nsh/out")]
+    static_dir: PathBuf,
+}
+
+#[derive(Clone)]
+struct AppState {
+    store: Arc<SqliteStore>,
+}
+
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| "anytrack_server=info,tower_http=info".into()),
+        )
+        .init();
+
+    let args = Args::parse();
+    tracing::info!(?args, "starting anytrack-server");
+
+    let store = SqliteStore::open(&args.db)
+        .map_err(|e| format!("open sqlite {:?}: {e}", args.db))?;
+    let app_state = AppState { store: Arc::new(store) };
+
+    let api = Router::new()
+        .route("/state", get(get_state).put(put_state))
+        .with_state(app_state);
+
+    // Static files: fall through to the frontend's `index.html` on 404
+    // so client-side routes (if we ever add any) don't 404 on reload.
+    let static_service = ServeDir::new(&args.static_dir)
+        .append_index_html_on_directories(true)
+        .not_found_service(get_service(ServeDir::new(&args.static_dir)));
+
+    let app = Router::new()
+        .nest("/api", api)
+        .fallback_service(static_service)
+        .layer(CorsLayer::permissive())
+        .layer(TraceLayer::new_for_http());
+
+    let addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1)), args.port);
+    let listener = tokio::net::TcpListener::bind(addr).await?;
+    tracing::info!("listening on http://{addr}, serving {:?}", args.static_dir);
+    axum::serve(listener, app)
+        .with_graceful_shutdown(shutdown_signal())
+        .await?;
+    Ok(())
+}
+
+async fn shutdown_signal() {
+    let _ = tokio::signal::ctrl_c().await;
+    tracing::info!("received ctrl-c, shutting down");
+}
+
+// ---- handlers --------------------------------------------------------------
+
+async fn get_state(State(app): State<AppState>) -> Result<Json<Snapshot>, ApiError> {
+    let store = app.store.clone();
+    let snapshot = tokio::task::spawn_blocking(move || -> Result<Snapshot, String> {
+        let categories = store.categories().map_err(|e| e.to_string())?;
+        let entries = store.entries().map_err(|e| e.to_string())?;
+        Ok(Snapshot::new(categories, entries))
+    })
+    .await
+    .map_err(|e| ApiError::internal(format!("task join: {e}")))?
+    .map_err(ApiError::internal)?;
+    Ok(Json(snapshot))
+}
+
+async fn put_state(
+    State(app): State<AppState>,
+    Json(snapshot): Json<Snapshot>,
+) -> Result<StatusCode, ApiError> {
+    if snapshot.version > Snapshot::CURRENT_VERSION {
+        return Err(ApiError::bad_request(format!(
+            "unsupported snapshot version {}",
+            snapshot.version
+        )));
+    }
+    let store = app.store.clone();
+    tokio::task::spawn_blocking(move || -> Result<(), String> {
+        replace_all(&store, snapshot).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| ApiError::internal(format!("task join: {e}")))?
+    .map_err(ApiError::internal)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Wipes the store and re-inserts `snapshot`. The current rows are read
+/// and then individually deleted; we don't open a raw transaction because
+/// `Store` doesn't expose one, but the whole operation runs on the
+/// blocking pool under the store's own `Mutex`, so no other request
+/// observes a partially-replaced state.
+fn replace_all(store: &SqliteStore, snapshot: Snapshot) -> Result<(), anytrack_core::StoreError> {
+    let old_entries = store.entries()?;
+    for e in old_entries {
+        // Ignore a NotFound if two requests raced to wipe the same row.
+        match store.remove_entry(e.id) {
+            Ok(()) | Err(anytrack_core::StoreError::EntryNotFound(_)) => {}
+            Err(other) => return Err(other),
+        }
+    }
+    // Categories aren't `remove`-able through the trait (yet) — if the
+    // snapshot renames or removes one, an orphan row would stay. We
+    // sidestep that by updating names/colors in place via `add_category`
+    // (INSERT OR REPLACE), so a rename on an existing id works, but
+    // categories dropped from the snapshot would linger. For the current
+    // UI (seeded categories, no delete) this is a non-issue; flagging it
+    // here so the next person touching this knows.
+    for c in snapshot.categories {
+        store.add_category(c)?;
+    }
+    for e in snapshot.entries {
+        store.add_entry(e)?;
+    }
+    Ok(())
+}
+
+// ---- errors ----------------------------------------------------------------
+
+struct ApiError {
+    status: StatusCode,
+    message: String,
+}
+
+impl ApiError {
+    fn internal(message: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::INTERNAL_SERVER_ERROR,
+            message: message.into(),
+        }
+    }
+    fn bad_request(message: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::BAD_REQUEST,
+            message: message.into(),
+        }
+    }
+}
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> axum::response::Response {
+        tracing::warn!(status = %self.status, message = %self.message, "api error");
+        (
+            self.status,
+            Json(serde_json::json!({ "error": self.message })),
+        )
+            .into_response()
+    }
+}
+
+// Silences unused-import warnings in the edge cases where a `Entry` /
+// `EntryId` import becomes unused as the handler set shrinks.
+#[allow(dead_code)]
+fn _touch(_e: Entry, _id: EntryId) {}

@@ -25,17 +25,22 @@ anytrack/
     ├── anytrack-app/            # NSH UI (web app)
     │   └── src/
     │       ├── lib.rs           # #[native_module], App root, form, list, summary
-    │       └── io.rs            # web-sys download helper (wasm32 only)
-    └── anytrack-sqlite/         # SQLite-backed Store (native only; see below)
+    │       ├── io.rs            # web-sys download helper (wasm32 only)
+    │       └── net.rs           # fetch client for the backend (wasm32 only)
+    ├── anytrack-sqlite/         # SQLite-backed Store (native only; see below)
+    │   └── src/
+    │       └── lib.rs           # SqliteStore, rusqlite + bundled sqlite3
+    └── anytrack-server/         # axum backend: SQLite + static files
         └── src/
-            └── lib.rs           # SqliteStore, rusqlite + bundled sqlite3
+            └── main.rs          # GET/PUT /api/state, ServeDir, CORS
 ```
 
-The split lets the core crate compile and test with vanilla `cargo` on any
-machine; the UI crate needs the NSH toolchain to serve the web build; and
-the SQLite crate targets native hosts only, since `rusqlite` does not
-build for `wasm32-unknown-unknown` (the web app keeps using NSH's
-localStorage-backed `Storage`).
+The split lets the core crate compile and test with vanilla `cargo` on
+any machine; the UI crate needs the NSH toolchain to serve the web
+build; the SQLite and server crates target native hosts only, since
+`rusqlite` does not build for `wasm32-unknown-unknown`. The web app
+persists through localStorage on its own, and syncs that state to
+`anytrack-server` whenever one is running (see Backend below).
 
 <br/>
 
@@ -166,11 +171,53 @@ is safe for everything but `index.html`.
 
 <br/>
 
+## Backend: SQLite persistence + static file serving
+
+The `anytrack-server` crate is a single axum binary with two jobs:
+
+1. Persist the app's state in a SQLite file through the native
+   `anytrack-sqlite` crate — `GET /api/state` returns the current
+   [`Snapshot`](crates/anytrack-core/src/io.rs) (same shape as the JSON
+   import/export), `PUT /api/state` replaces it.
+2. Serve the frontend's packaged build at `/` (output of
+   `nsh package anytrack --target web`, lands in
+   [`.nsh/out`](.nsh/out)).
+
+Build the frontend once with `nsh package`, then run the backend:
+
+```bash
+cargo run -p anytrack-server --release -- \
+  --port 8080 --db ./anytrack.db --static-dir ./anytrack/.nsh/out
+```
+
+Open <http://127.0.0.1:8080> — the frontend is same-origin to the API,
+so no extra setup. Entries you add are PUT to the backend, written to
+SQLite, and come back on the next page load.
+
+**During `nsh run` dev:** the frontend is served by NSH on a port other
+than 8080 (default 8790; 8791 if that one is occupied). Anywhere it
+isn't the backend's port, it treats the backend as separate and sends
+API calls to `http://127.0.0.1:8080`; CORS on the backend is permissive
+so the browser lets those through. Start the backend in a second
+terminal:
+
+```bash
+cargo run -p anytrack-server --release -- --port 8080 --db ./anytrack.db --static-dir ./anytrack/.nsh/out
+```
+
+If the backend is down, the frontend silently falls back to localStorage
+only — the app keeps working, nothing is lost beyond that session.
+
+`--db` picks the SQLite file path (created if missing); `--port` picks
+the HTTP port; `--static-dir` is the directory served at `/`.
+
+<br/>
+
 ## Roadmap
 
 - [x] Domain model: `Entry`, `EntryKind` (Time / Money / Count), `Category`
 - [x] In-memory `Store` behind a trait
-- [x] SQLite store (native-only `anytrack-sqlite` crate, `rusqlite` + bundled sqlite3)
+- [x] SQLite store (native `anytrack-sqlite` crate + `anytrack-server` axum backend that persists the web app through it)
 - [x] Richer summaries (by day / week / month, per currency)
 - [x] Import / export (CSV, JSON)
 - [x] Persist in the browser (`localStorage` via NSH's `Storage` API)
