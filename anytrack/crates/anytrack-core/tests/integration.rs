@@ -1,7 +1,9 @@
 use anytrack_core::store::{summarize, CategoryTotals};
+use anytrack_core::summary::{bucket_label, summarize_by_period, PeriodBucket};
 use anytrack_core::{
-    Category, Entry, EntryKind, InMemoryStore, Money, Store, StoreError, TimeSpan,
+    Category, Entry, EntryId, EntryKind, InMemoryStore, Money, Store, StoreError, TimeSpan,
 };
+use chrono::{TimeZone, Utc};
 use rust_decimal_macros::dec;
 
 fn setup() -> (InMemoryStore, Category, Category) {
@@ -120,6 +122,74 @@ fn summarize_rolls_up_by_kind_and_currency() {
     assert!(money.contains(&("EUR".to_string(), dec!(80))));
     assert!(money.contains(&("USD".to_string(), dec!(50))));
     assert_eq!(count, 0);
+}
+
+#[test]
+fn bucket_label_formats_day_week_month() {
+    let t = Utc.with_ymd_and_hms(2026, 1, 1, 10, 30, 0).unwrap();
+    assert_eq!(bucket_label(t, PeriodBucket::Day), "2026-01-01");
+    // 2026-01-01 is a Thursday, so it belongs to ISO week 2026-W01.
+    assert_eq!(bucket_label(t, PeriodBucket::Week), "2026-W01");
+    assert_eq!(bucket_label(t, PeriodBucket::Month), "2026-01");
+}
+
+#[test]
+fn bucket_label_week_year_crosses_calendar_year() {
+    // 2026-12-31 is a Thursday, still in ISO week 2026-W53.
+    let dec31 = Utc.with_ymd_and_hms(2026, 12, 31, 12, 0, 0).unwrap();
+    assert_eq!(bucket_label(dec31, PeriodBucket::Week), "2026-W53");
+    // 2027-01-01 is a Friday; still 2026-W53.
+    let jan1 = Utc.with_ymd_and_hms(2027, 1, 1, 12, 0, 0).unwrap();
+    assert_eq!(bucket_label(jan1, PeriodBucket::Week), "2026-W53");
+}
+
+#[test]
+fn summarize_by_period_groups_and_sorts_newest_first() {
+    let work = Category::new("Work", "#3b82f6");
+    let mk = |y, m, d, kind| Entry {
+        id: EntryId::new(),
+        category_id: work.id,
+        kind,
+        note: String::new(),
+        at: Utc.with_ymd_and_hms(y, m, d, 9, 0, 0).unwrap(),
+    };
+
+    let entries = vec![
+        mk(2026, 1, 10, EntryKind::Time { duration: TimeSpan::from_hours(2) }),
+        mk(2026, 1, 10, EntryKind::Money { value: Money::new(dec!(10), "EUR") }),
+        mk(2026, 1, 11, EntryKind::Money { value: Money::new(dec!(5), "USD") }),
+        mk(2026, 2, 1, EntryKind::Count { value: 3, unit: None }),
+    ];
+
+    let by_day = summarize_by_period(entries.clone(), PeriodBucket::Day);
+    // 3 distinct days, newest first.
+    assert_eq!(
+        by_day.iter().map(|(k, _)| k.clone()).collect::<Vec<_>>(),
+        vec!["2026-02-01", "2026-01-11", "2026-01-10"],
+    );
+    let jan10 = &by_day.iter().find(|(k, _)| k == "2026-01-10").unwrap().1;
+    let jan10_work = jan10.get(&work.id).cloned().unwrap();
+    assert_eq!(jan10_work.time, TimeSpan::from_hours(2));
+    assert_eq!(jan10_work.money, vec![("EUR".to_string(), dec!(10))]);
+
+    let by_month = summarize_by_period(entries, PeriodBucket::Month);
+    assert_eq!(
+        by_month.iter().map(|(k, _)| k.clone()).collect::<Vec<_>>(),
+        vec!["2026-02", "2026-01"],
+    );
+    let jan_work = by_month
+        .iter()
+        .find(|(k, _)| k == "2026-01")
+        .unwrap()
+        .1
+        .get(&work.id)
+        .cloned()
+        .unwrap();
+    // Two currencies in the same month, sorted (EUR before USD).
+    assert_eq!(
+        jan_work.money,
+        vec![("EUR".to_string(), dec!(10)), ("USD".to_string(), dec!(5))],
+    );
 }
 
 #[test]

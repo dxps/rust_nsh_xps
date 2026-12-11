@@ -16,9 +16,9 @@
 use std::str::FromStr;
 
 use anytrack_core::{
-    Category, CategoryId, CategoryTotals, Entry, EntryId, EntryKind, Money, TimeSpan, summarize,
+    Category, CategoryId, CategoryTotals, Entry, EntryId, EntryKind, Money, PeriodBucket,
+    TimeSpan, summarize, summarize_by_period,
 };
-use chrono::{DateTime, Duration, Utc};
 use nsh_base::{button, theme};
 use nsh_core::{
     element::desktop::window as app_window, element::input, prelude::*, storage::Storage,
@@ -119,40 +119,46 @@ impl KindTab {
     }
 }
 
-// ---- summary period --------------------------------------------------------
+// ---- summary grouping ------------------------------------------------------
 
+/// How to group entries in the summary card. `All` is the flat roll-up
+/// over every entry; the rest delegate to [`anytrack_core::PeriodBucket`]
+/// for a per-day / per-ISO-week / per-calendar-month timeline.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Period {
+enum Group {
     All,
-    Today,
+    Day,
     Week,
     Month,
 }
 
-impl Period {
+/// Cap on buckets rendered in a timeline view, so a long history doesn't
+/// paint the whole card. Newest buckets win.
+const TIMELINE_LIMIT: usize = 12;
+
+impl Group {
     fn label(self) -> &'static str {
         match self {
-            Period::All => "All",
-            Period::Today => "Today",
-            Period::Week => "Week",
-            Period::Month => "Month",
+            Group::All => "All",
+            Group::Day => "Day",
+            Group::Week => "Week",
+            Group::Month => "Month",
         }
     }
 
-    /// Whether `at` falls inside this period. `Today` compares UTC
-    /// calendar days — close enough for a first pass; users in non-UTC
-    /// timezones may see a day-boundary offset. `Week` / `Month` are
-    /// rolling 7- and 30-day windows ending at `now`.
-    fn includes(self, at: DateTime<Utc>) -> bool {
-        let now = Utc::now();
+    fn as_bucket(self) -> Option<PeriodBucket> {
         match self {
-            Period::All => true,
-            Period::Today => at.date_naive() == now.date_naive(),
-            Period::Week => at >= now - Duration::days(7),
-            Period::Month => at >= now - Duration::days(30),
+            Group::All => None,
+            Group::Day => Some(PeriodBucket::Day),
+            Group::Week => Some(PeriodBucket::Week),
+            Group::Month => Some(PeriodBucket::Month),
         }
     }
 }
+
+/// One rendered block of the summary: a header label (`None` for the
+/// flat "All" view) and the per-category rollups to show under it.
+type SummarySection = (Option<String>, Vec<(Category, CategoryTotals)>);
 
 // ---- root component --------------------------------------------------------
 
@@ -314,7 +320,7 @@ fn category_chips(selected: Signal<Option<CategoryId>>) -> impl IntoElement {
 // ---- summary card ----------------------------------------------------------
 
 fn summary_card() -> impl IntoElement {
-    let period = signal(Period::All);
+    let group = signal(Group::All);
     view()
         .flex_col()
         .gap_3()
@@ -324,42 +330,87 @@ fn summary_card() -> impl IntoElement {
         .border_1()
         .border_color(rgb(0xe5e7eb))
         .child(text("Summary").text_lg())
-        .child(period_tabs(period))
-        .child(view().flex_col().gap_2().child(each(
-            move || {
-                state().with(|s| {
-                    let p = period.get();
-                    let totals = summarize(
-                        s.entries
-                            .iter()
-                            .filter(|e| p.includes(e.at))
-                            .cloned(),
-                    );
-                    // Keep category order stable (seeded order), and only
-                    // include categories with something to show in this
-                    // period.
-                    s.categories
-                        .iter()
-                        .filter_map(|c| totals.get(&c.id).map(|t| (c.clone(), t.clone())))
-                        .collect::<Vec<_>>()
-                })
+        .child(group_tabs(group))
+        .child(view().flex_col().gap_4().child(each(
+            move || state().with(|s| build_sections(s, group.get())),
+            // Prefix the key with the group so switching groups forces
+            // every section to re-mount instead of trying to map "All" to
+            // "2026-12-11" and so on.
+            |(label, _): &SummarySection| {
+                label.clone().unwrap_or_else(|| "__all__".to_string())
             },
-            |(c, _): &(Category, CategoryTotals)| c.id,
-            |row: ReadSignal<(Category, CategoryTotals)>, _| {
-                let (c, t) = row.get();
-                summary_row(&c, &t)
+            // `dynamic(...)` is the reactive-child escape hatch: `each`
+            // reuses a row whose key is unchanged and hands us a signal
+            // that follows its data; without `dynamic` we'd build the
+            // view from an initial snapshot and never re-render when
+            // rows under the same key change (e.g. adding an entry while
+            // the `All` section's key stays "__all__").
+            |section: ReadSignal<SummarySection>, _| {
+                dynamic(move || {
+                    let (label, rows) = section.get();
+                    render_section(label, rows)
+                })
             },
         )))
 }
 
-fn period_tabs(period: Signal<Period>) -> impl IntoElement {
-    let periods = [Period::All, Period::Today, Period::Week, Period::Month];
+fn build_sections(state: &AppState, group: Group) -> Vec<SummarySection> {
+    match group.as_bucket() {
+        None => {
+            let totals = summarize(state.entries.iter().cloned());
+            let rows = per_category_rows(&state.categories, |cid| totals.get(cid).cloned());
+            vec![(None, rows)]
+        }
+        Some(bucket) => summarize_by_period(state.entries.iter().cloned(), bucket)
+            .into_iter()
+            .take(TIMELINE_LIMIT)
+            .map(|(label, per_cat)| {
+                let rows = per_category_rows(&state.categories, |cid| per_cat.get(cid).cloned());
+                (Some(label), rows)
+            })
+            .collect(),
+    }
+}
+
+/// Filters out categories with nothing to show in the given bucket and
+/// returns the rest in seeded order, so the UI stays stable as entries
+/// come and go.
+fn per_category_rows<F>(categories: &[Category], mut totals_for: F) -> Vec<(Category, CategoryTotals)>
+where
+    F: FnMut(&CategoryId) -> Option<CategoryTotals>,
+{
+    categories
+        .iter()
+        .filter_map(|c| totals_for(&c.id).map(|t| (c.clone(), t)))
+        .collect()
+}
+
+fn render_section(label: Option<String>, rows: Vec<(Category, CategoryTotals)>) -> impl IntoElement {
+    let mut block = view().flex_col().gap_2();
+    if let Some(l) = label {
+        block = block.child(text(l).text_color(rgb(0x6b7280)));
+    }
+    if rows.is_empty() {
+        block = block.child(
+            text("(no entries)")
+                .text_color(rgb(0x9ca3af)),
+        );
+    } else {
+        for (c, t) in rows {
+            block = block.child(summary_row(&c, &t));
+        }
+    }
+    block
+}
+
+fn group_tabs(group: Signal<Group>) -> impl IntoElement {
+    let groups = [Group::All, Group::Day, Group::Week, Group::Month];
     let mut row = view().flex_row().gap_2();
-    for p in periods {
+    for g in groups {
         row = row.child(
             button()
-                .selected(move || period.get() == p)
-                .on_press(move || period.set(p))
+                .selected(move || group.get() == g)
+                .on_press(move || group.set(g))
                 .px_3()
                 .py_1()
                 .rounded(px(6.0))
@@ -367,8 +418,8 @@ fn period_tabs(period: Signal<Period>) -> impl IntoElement {
                 .border_color(rgb(0xd1d5db))
                 .selected_style(|s| s.bg(rgb(0x111827)).border_color(rgb(0x111827)))
                 .child(
-                    text(p.label()).text_color(move || {
-                        if period.get() == p {
+                    text(g.label()).text_color(move || {
+                        if group.get() == g {
                             rgb(0xffffff)
                         } else {
                             rgb(0x111827)
@@ -385,14 +436,15 @@ fn summary_row(c: &Category, t: &CategoryTotals) -> impl IntoElement {
     if t.time.seconds > 0 {
         lines.push(format!("Time: {}", format_duration(t.time)));
     }
+    // One line per currency reads better than a comma-joined list once
+    // more than one currency shows up. Sort for stable order; core sorts
+    // too for the timeline, but `summarize` keeps insertion order.
     if !t.money.is_empty() {
-        let joined = t
-            .money
-            .iter()
-            .map(|(cur, amt)| format!("{amt} {cur}"))
-            .collect::<Vec<_>>()
-            .join(", ");
-        lines.push(format!("Money: {joined}"));
+        let mut moneys = t.money.clone();
+        moneys.sort_by(|a, b| a.0.cmp(&b.0));
+        for (cur, amt) in moneys {
+            lines.push(format!("Money ({cur}): {amt}"));
+        }
     }
     if t.count > 0 {
         lines.push(format!("Count: {}", t.count));

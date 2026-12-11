@@ -160,6 +160,6 @@ is safe for everything but `index.html`.
 - [x] Domain model: `Entry`, `EntryKind` (Time / Money / Count), `Category`
 - [x] In-memory `Store` behind a trait
 - [ ] SQLite store (swap behind the same trait, e.g. `rusqlite`)
-- [ ] Richer summaries (by day / week / month, per currency)
+- [x] Richer summaries (by day / week / month, per currency)
 - [ ] Import / export (CSV, JSON)
 - [x] Persist in the browser (`localStorage` via NSH's `Storage` API)
