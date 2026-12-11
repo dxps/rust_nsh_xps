@@ -588,7 +588,7 @@ fn io_bar() -> impl IntoElement {
         .border_color(rgb(0xe5e7eb))
         .child(text("Import / export").text_lg())
         .child(
-            text("Importing replaces your current data, so you may export a backup first.")
+            text("Importing replaces the current data, so you may export a backup first.")
                 .text_color(rgb(0x6b7280)),
         )
         .child(

@@ -21,7 +21,7 @@ use std::time::Duration;
 use axum::{
     Router,
     extract::State,
-    http::{HeaderValue, StatusCode, header},
+    http::{HeaderValue, header},
     response::{
         IntoResponse, Response, Sse,
         sse::{Event, KeepAlive},
@@ -49,6 +49,34 @@ const INJECT_TAG: &str = "<script src=\"/__live_reload.js\" defer></script>";
 /// in quick succession becomes a single reload for every open tab.
 const DEBOUNCE: Duration = Duration::from_millis(300);
 
+/// Entry file the browser asks for at `/`; also what we wait on before
+/// firing a reload so the tab never sees a mid-rebuild 404.
+const ENTRY_FILE: &str = "index.html";
+
+/// Minimal page returned at `/` when `index.html` isn't on disk yet
+/// (first boot before the UI script has built anything, or the brief
+/// window while `nsh package` wipes the output before writing the new
+/// bundle). It carries the live-reload client, so as soon as the next
+/// reload event fires the page replaces itself with the real one.
+const REBUILDING_HTML: &str = r#"<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <title>Rebuilding…</title>
+    <style>
+        html, body { height: 100%; margin: 0; }
+        body { display: flex; align-items: center; justify-content: center;
+               font: 14px/1.4 system-ui, sans-serif;
+               color: #666; background: #111; color: #ccc; }
+    </style>
+</head>
+<body>
+    <p>Rebuilding… this page will reload itself.</p>
+    <script src="/__live_reload.js" defer></script>
+</body>
+</html>
+"#;
+
 /// Shared state passed to the handlers below.
 #[derive(Clone)]
 struct LiveReload {
@@ -72,6 +100,7 @@ pub fn wire(router: Router, static_dir: &Path) -> Router {
     }
 
     spawn_watcher(static_dir.to_path_buf(), tx.clone());
+    tracing::info!("live-reload enabled");
 
     let state = LiveReload {
         tx,
@@ -97,6 +126,7 @@ pub fn wire(router: Router, static_dir: &Path) -> Router {
 /// that broadcasts one reload per quiet window.
 fn spawn_watcher(static_dir: PathBuf, tx: broadcast::Sender<()>) {
     let (raw_tx, mut raw_rx) = mpsc::unbounded_channel::<()>();
+    let watcher_dir = static_dir.clone();
 
     // notify's recommended watcher is sync; keep it alive on a blocking
     // thread for the whole process. The `Watcher` must stay in scope,
@@ -112,11 +142,11 @@ fn spawn_watcher(static_dir: PathBuf, tx: broadcast::Sender<()>) {
                     return;
                 }
             };
-            if let Err(e) = watcher.watch(&static_dir, RecursiveMode::Recursive) {
-                tracing::warn!(?static_dir, error = %e, "could not watch static dir; live-reload disabled");
+            if let Err(e) = watcher.watch(&watcher_dir, RecursiveMode::Recursive) {
+                tracing::warn!(?watcher_dir, error = %e, "could not watch static dir; live-reload disabled");
                 return;
             }
-            tracing::info!(?static_dir, "live-reload watching");
+            tracing::info!(?watcher_dir, "live-reload watching");
             for res in ev_rx {
                 let Ok(event) = res else { continue };
                 // Metadata-only or access events (atime bumps, open/close
@@ -138,6 +168,7 @@ fn spawn_watcher(static_dir: PathBuf, tx: broadcast::Sender<()>) {
     // Debounce loop: collect events into a quiet window, then fan out
     // one reload. Lives on the tokio runtime because its sleep is async
     // and it feeds a `broadcast::Sender` consumed by SSE handlers.
+    let watched_dir = static_dir;
     tokio::spawn(async move {
         while let Some(()) = raw_rx.recv().await {
             // Drain any events that arrive during the quiet window.
@@ -147,6 +178,18 @@ fn spawn_watcher(static_dir: PathBuf, tx: broadcast::Sender<()>) {
                     Ok(None) => return,
                     Err(_) => break, // DEBOUNCE elapsed with no new event
                 }
+            }
+            // `nsh package` wipes the output dir first and then rewrites
+            // it ~10s later — a quiet window can land in that gap and
+            // leave `index.html` missing. Hold the reload until the entry
+            // file is actually present; the next write event re-enters
+            // this loop, so no race, no manual retry.
+            let entry = watched_dir.join(ENTRY_FILE);
+            if !tokio::fs::try_exists(&entry).await.unwrap_or(false) {
+                tracing::debug!(
+                    "live-reload: quiet window but {ENTRY_FILE} missing; waiting for the next write"
+                );
+                continue;
             }
             let subscribers = tx.receiver_count();
             if subscribers == 0 {
@@ -161,32 +204,19 @@ fn spawn_watcher(static_dir: PathBuf, tx: broadcast::Sender<()>) {
 
 /// Serves `index.html` with the live-reload `<script>` tag injected
 /// right before `</body>`, and marks it `Cache-Control: no-cache` so
-/// the browser revalidates on every reload.
+/// the browser revalidates on every reload. When the file isn't on
+/// disk yet (first boot, or the brief mid-rebuild gap after
+/// `nsh package` has wiped the output) we serve a tiny "Rebuilding…"
+/// page that itself carries the live-reload client, so the next
+/// reload event replaces it with the real page.
 async fn index_handler(State(state): State<LiveReload>) -> Response {
-    let path = state.static_dir.join("index.html");
+    let path = state.static_dir.join(ENTRY_FILE);
     let body = match tokio::fs::read_to_string(&path).await {
-        Ok(b) => b,
+        Ok(b) => splice_reload_client(b),
         Err(e) => {
-            return (
-                StatusCode::NOT_FOUND,
-                format!("index.html at {:?}: {e}", path),
-            )
-                .into_response();
+            tracing::debug!(?path, error = %e, "live-reload: serving rebuilding placeholder");
+            REBUILDING_HTML.to_string()
         }
-    };
-    let with_inject = if body.contains(INJECT_TAG) {
-        body
-    } else if let Some(idx) = body.rfind("</body>") {
-        let mut out = String::with_capacity(body.len() + INJECT_TAG.len());
-        out.push_str(&body[..idx]);
-        out.push_str(INJECT_TAG);
-        out.push_str(&body[idx..]);
-        out
-    } else {
-        // No </body> — tack the tag on the end. Browsers forgive this.
-        let mut out = body;
-        out.push_str(INJECT_TAG);
-        out
     };
     (
         [
@@ -199,9 +229,29 @@ async fn index_handler(State(state): State<LiveReload>) -> Response {
                 HeaderValue::from_static("no-cache, must-revalidate"),
             ),
         ],
-        with_inject,
+        body,
     )
         .into_response()
+}
+
+/// Splices the reload client script tag into `body` right before the
+/// first `</body>` from the end, or tacks it on the end if there isn't
+/// one. Idempotent: an already-spliced body is returned unchanged.
+fn splice_reload_client(body: String) -> String {
+    if body.contains(INJECT_TAG) {
+        return body;
+    }
+    if let Some(idx) = body.rfind("</body>") {
+        let mut out = String::with_capacity(body.len() + INJECT_TAG.len());
+        out.push_str(&body[..idx]);
+        out.push_str(INJECT_TAG);
+        out.push_str(&body[idx..]);
+        out
+    } else {
+        let mut out = body;
+        out.push_str(INJECT_TAG);
+        out
+    }
 }
 
 /// Serves the inline client script.

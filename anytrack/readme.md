@@ -187,8 +187,12 @@ The `anytrack-server` crate is a single axum binary with two jobs:
 The sibling scripts at the repo root split the two jobs:
 
 ```bash
-# Terminal 1 — rebuild the UI on every code change (release build,
-# always writes to anytrack/.nsh/out/AnyTrack/).
+# Terminal 1 — rebuild the UI on every code change with a fast dev
+# profile (LTO off, more codegen units, opt-level 1); writes to
+# anytrack/.nsh/out/AnyTrack/. Expect ~11s per incremental rebuild
+# after a one-off ~50s pass the first time (nsh's own crates
+# recompile under the new profile). Bundle: ~9MB vs the ~5MB shipping
+# bundle — fine for dev, not what you ship.
 ./run_dev_anytrack_ui.sh
 
 # Terminal 2 — run the backend with live-reload compiled in;
@@ -252,15 +256,22 @@ the `nsh` CLI from the Prerequisites.
 
 ### One-off / production run
 
-Build the frontend once with `nsh package`, then run the backend without
-the live-reload feature:
+Build the frontend once with the fully-optimised profile (`nsh
+package` with nsh's own `web` profile — LTO, single codegen unit,
+`strip = true`, opt-level ≥ 2), then run the backend without the
+live-reload feature:
 
 ```bash
+./build_anytrack_ui.sh         # ~45s cold, ~5MB wasm bundle
 cd anytrack
-nsh package . --target web
 cargo run -p anytrack-server --release -- \
   --port 8080 --db ./anytrack.db --static-dir ./.nsh/out/AnyTrack
 ```
+
+`build_anytrack_ui.sh` deliberately unsets the `CARGO_PROFILE_WEB_*`
+env vars first, so inheriting them from a parent shell that also ran
+the dev script can't silently turn the shipping build into a fast-dev
+one.
 
 Open <http://127.0.0.1:8080>. The entries you add are PUT to the
 backend, written to SQLite, and come back on the next page load, from
