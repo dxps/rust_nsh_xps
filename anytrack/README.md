@@ -30,10 +30,12 @@ machine, while the UI crate needs the NSH toolchain to serve the web build.
 
 ## Prerequisites
 
+These are the prerequisites for building, starting, and releasing this project.
+
 - **Rust** (stable). Install from <https://rustup.rs>. This project's
   [`rust-toolchain.toml`](rust-toolchain.toml) auto-installs the
   `wasm32-unknown-unknown` target and the `llvm-tools-preview` component on
-  first `cargo` invocation.
+  first `cargo` invocation.<br/>
 - **`llvm-ar` on `PATH`.** NSH's wasm build calls `llvm-ar` (see
   `AR_wasm32_unknown_unknown=llvm-ar` in its Cargo config) to pack native
   deps such as `zstd-sys`. Apple's Xcode CLT ships `ar` but no `llvm-ar`,
@@ -47,13 +49,34 @@ machine, while the UI crate needs the NSH toolchain to serve the web build.
   ```
 
   Add that line to your shell rc (`~/.zshrc` on macOS default, `~/.bashrc`
-  on most Linux shells). Verify with `command -v llvm-ar`.
+  on most Linux shells). Verify with `command -v llvm-ar`.<br/>
 - **NSH CLI** (`v0.9.0` or newer), installed and on your `PATH`. Pick one:
   - install script: `curl -fsSL https://nsh.dev/install.sh | sh`
   - Homebrew: `brew install longbridge/tap/nsh`
   - mise: `mise use -g github:longbridge/nsh@0.9.0`
 
-  Verify with `nsh --version`.
+  Verify with `nsh --version`.<br/>
+- **`wasm-bindgen-cli`**, pinned to the exact version of the
+  `wasm-bindgen` crate in [`Cargo.lock`](Cargo.lock). After the Rust
+  build, NSH shells out to `wasm-bindgen` to generate the JS glue; the CLI
+  and the crate share an internal schema, so **any version mismatch — down
+  to the patch — fails the build** with a message naming the required
+  version. A newer CLI will not work with an older crate, so bump this only
+  after bumping the crate (`cargo update -p wasm-bindgen`). Find today's
+  pinned version:
+
+  ```bash
+  grep -A1 '^name = "wasm-bindgen"$' Cargo.lock | awk -F'"' '/version/ {print $2; exit}'
+  ```
+
+  Install that exact version (replace `0.2.130` with what the command
+  above prints):
+
+  ```bash
+  cargo install wasm-bindgen-cli --version 0.2.130 --locked
+  ```
+
+  Verify with `wasm-bindgen --version`.
 
 <br/>
 
