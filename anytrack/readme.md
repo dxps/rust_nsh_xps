@@ -182,6 +182,77 @@ The `anytrack-server` crate is a single axum binary with two jobs:
 2. Serve the frontend's packaged build at `/`, so the UI and the API
    live on the same origin (no CORS, no second port to remember).
 
+### Configuration
+
+The binary expects to run from `anytrack/` (the workspace root), so
+every path default below is relative to that. The sibling dev scripts
+already `cd` there for you.
+
+#### CLI flags
+
+| Flag | Default | Purpose |
+|---|---|---|
+| `--port <u16>` | `8080` | TCP port the backend binds (`127.0.0.1:<port>`). |
+| `--db <path>` | `anytrack.db` | SQLite file; created if missing. See [`anytrack-sqlite`](crates/anytrack-sqlite/) for the schema. |
+| `--static-dir <path>` | `.nsh/out/AnyTrack` | Directory served at `/`. Matches where `nsh package .` writes — the app's display name (`AnyTrack`) is the subdir. |
+| `--proxy-to <url>` | *(unset)* | Dev-only (needs `--features dev-proxy`). When set, every request that isn't `/api/*` is forwarded to this upstream (typically an `nsh run` session on 8790). Accepted but logged as ignored on a binary built without the feature. |
+
+Any flag overrides its default. For example:
+
+```bash
+cd anytrack
+./target/release/anytrack-server \
+    --port 9000 \
+    --db /var/lib/anytrack/state.db \
+    --static-dir /srv/anytrack/web
+```
+
+#### Cargo features
+
+| Feature | Default | What it does |
+|---|---|---|
+| `live-reload` | off | Watch `--static-dir` and tell every open tab to reload when the UI bundle changes (SSE at `/__live_reload`, client spliced into `index.html`). Dev-only. |
+| `dev-proxy` | off | Forward every non-`/api/*` request to `--proxy-to`. Dev-only. |
+
+A plain `cargo build -p anytrack-server --release` includes neither,
+along with none of their deps (`notify`, `tokio-stream`,
+`axum-reverse-proxy`, `tower`). Enable them explicitly in dev builds:
+
+```bash
+cargo run -p anytrack-server --release --features live-reload,dev-proxy -- \
+    --proxy-to http://127.0.0.1:8790
+```
+
+#### Log level (startup only)
+
+The backend uses `tracing_subscriber::EnvFilter`, read once from
+`RUST_LOG` on startup. Standard envfilter syntax applies: a bare level
+for everything, or `<target>=<level>` pairs comma-separated. Unset
+default is `anytrack_server=info,tower_http=info`.
+
+```bash
+# Everything at debug
+RUST_LOG=debug ./target/release/anytrack-server --port 8080
+
+# Just the proxy module at debug, keep the rest at info
+RUST_LOG='anytrack_server=info,anytrack_server::dev_proxy=debug' \
+    ./target/release/anytrack-server --port 8080
+
+# Silence tower-http (hides the "response failed" lines for other 5xx)
+RUST_LOG='anytrack_server=info,tower_http=off' \
+    ./target/release/anytrack-server --port 8080
+```
+
+Proxy upstream 502s log at `debug`, not `error` (see commit on
+`chore(server): quiet proxy-upstream 502s`), so a browser pounding
+at a down nsh doesn't flood stderr. To see them again on demand:
+`RUST_LOG=anytrack_server=debug`.
+
+**Runtime log-level change is not supported** — the filter is read
+once from `RUST_LOG` at startup and never re-read. Changing the level
+means stopping and restarting the binary (which the dev script's
+`cargo watch` makes a one-save operation).
+
 ### Dev loop — two terminals, one URL, auto-reloading browser
 
 The sibling scripts at the repo root split the two jobs:

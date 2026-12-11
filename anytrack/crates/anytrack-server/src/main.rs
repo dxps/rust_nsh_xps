@@ -56,8 +56,11 @@ struct Args {
     #[arg(long, default_value = "anytrack.db")]
     db: PathBuf,
     /// Directory holding the built frontend (output of
-    /// `nsh package anytrack --target web`).
-    #[arg(long, default_value = "anytrack/.nsh/out")]
+    /// `nsh package . --target web`, which lands in
+    /// `.nsh/out/<display-name>/`; for this app that's `AnyTrack`).
+    /// The default assumes the binary runs from the `anytrack/`
+    /// workspace root, same cwd as the `--db` default.
+    #[arg(long, default_value = ".nsh/out/AnyTrack")]
     static_dir: PathBuf,
     /// Dev-only: reverse-proxy everything that isn't `/api/*` to this
     /// upstream URL (typically an `nsh run` session on 8790). Takes
