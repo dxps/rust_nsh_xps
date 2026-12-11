@@ -17,14 +17,18 @@ use std::str::FromStr;
 
 use anytrack_core::{
     Category, CategoryId, CategoryTotals, Entry, EntryId, EntryKind, Money, PeriodBucket,
-    TimeSpan, summarize, summarize_by_period,
+    Snapshot, TimeSpan, export_csv, export_json, import_csv, import_json, summarize,
+    summarize_by_period,
 };
 use nsh_base::{button, theme};
 use nsh_core::{
-    element::desktop::window as app_window, element::input, prelude::*, storage::Storage,
+    element::desktop::window as app_window, element::input, file_dialog::FileFilter,
+    picker::{FilePickRequest, PickedStatus}, prelude::*, storage::Storage,
 };
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
+
+mod io;
 
 /// localStorage key for the single serialized `AppState` blob.
 const STORAGE_KEY: &str = "anytrack.state.v1";
@@ -182,6 +186,7 @@ pub fn App() -> impl IntoElement {
             .child(text("AnyTrack").text_2xl())
             .child(entry_form())
             .child(summary_card())
+            .child(io_bar())
             .child(entries_list())
     };
     app_window().id("main").title("AnyTrack").content(content)
@@ -463,6 +468,129 @@ fn summary_row(c: &Category, t: &CategoryTotals) -> impl IntoElement {
         row = row.child(text(line).text_color(rgb(0x4b5563)));
     }
     row
+}
+
+// ---- import / export -------------------------------------------------------
+
+/// Row of Export / Import buttons. Export writes the current state to a
+/// downloaded file; import replaces (not merges) the current state with
+/// the picked file's contents, so round-tripping through CSV loses
+/// categories that have no entries.
+fn io_bar() -> impl IntoElement {
+    view()
+        .flex_col()
+        .gap_3()
+        .p_4()
+        .bg(rgb(0xffffff))
+        .rounded(px(8.0))
+        .border_1()
+        .border_color(rgb(0xe5e7eb))
+        .child(text("Import / export").text_lg())
+        .child(
+            text("Importing REPLACES your current data; export a backup first.")
+                .text_color(rgb(0x6b7280)),
+        )
+        .child(
+            view()
+                .flex_row()
+                .gap_2()
+                .flex_wrap()
+                .child(io_button("Export JSON", on_export_json))
+                .child(io_button("Export CSV", on_export_csv))
+                .child(io_button("Import JSON", on_import_json))
+                .child(io_button("Import CSV", on_import_csv)),
+        )
+}
+
+fn io_button(label: &'static str, on_press: fn()) -> impl IntoElement {
+    button()
+        .on_press(move || on_press())
+        .px_3()
+        .py_2()
+        .rounded(px(6.0))
+        .border_1()
+        .border_color(rgb(0xd1d5db))
+        .child(text(label).text_color(rgb(0x111827)))
+}
+
+fn on_export_json() {
+    let snap = state().with_untracked(|s| {
+        Snapshot::new(s.categories.clone(), s.entries.clone())
+    });
+    let body = export_json(&snap);
+    download("anytrack.json", "application/json", &body);
+}
+
+fn on_export_csv() {
+    let body = state().with_untracked(|s| export_csv(&s.categories, &s.entries));
+    download("anytrack.csv", "text/csv", &body);
+}
+
+fn on_import_json() {
+    pick_and_apply(
+        FileFilter::new("JSON", ["json"]),
+        |text| {
+            import_json(text)
+                .map(|snap| (snap.categories, snap.entries))
+                .map_err(|e| e.to_string())
+        },
+    );
+}
+
+fn on_import_csv() {
+    pick_and_apply(
+        FileFilter::new("CSV", ["csv"]),
+        |text| import_csv(text).map_err(|e| e.to_string()),
+    );
+}
+
+/// Shared pick-then-replace flow: pop the platform file picker, decode
+/// the first picked file as UTF-8 text, hand it to `parse`, and on
+/// success swap the whole `AppState` for the result. `parse` owns the
+/// format-specific decoding so this helper doesn't know JSON from CSV.
+fn pick_and_apply(
+    filter: FileFilter,
+    parse: fn(&str) -> Result<(Vec<Category>, Vec<Entry>), String>,
+) {
+    let request = FilePickRequest::new(false, 1).filter(filter);
+    spawn(async move {
+        let picked = pick_files(request).await;
+        let Some(file) = picked.into_iter().next() else {
+            return;
+        };
+        if file.status != PickedStatus::Read {
+            log::error!("import: file too large to read");
+            return;
+        }
+        let Ok(text) = std::str::from_utf8(file.data.bytes()) else {
+            log::error!("import: file is not UTF-8");
+            return;
+        };
+        match parse(text) {
+            Ok((categories, entries)) => {
+                state().update(|s| {
+                    s.categories = categories;
+                    s.entries = entries;
+                });
+            }
+            Err(e) => log::error!("import failed: {e}"),
+        }
+    });
+}
+
+/// Wraps [`io::download_text`] so callers don't have to `#[cfg]` it.
+/// Non-wasm builds just log — the dev server is wasm-only but
+/// `cargo test` on the host target still has to compile this file.
+fn download(filename: &str, mime: &str, body: &str) {
+    #[cfg(target_arch = "wasm32")]
+    {
+        io::download_text(filename, mime, body);
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let _ = (filename, mime, body);
+        log::warn!("download is a no-op off wasm32");
+    }
 }
 
 // ---- entries list ----------------------------------------------------------

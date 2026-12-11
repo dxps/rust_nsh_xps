@@ -36,6 +36,15 @@ log = "0.4"
 nsh-core = { git = "https://github.com/longbridge/nsh", tag = "v0.9.0" }
 nsh-base = { git = "https://github.com/longbridge/nsh", tag = "v0.9.0" }
 
+# wasm32 browser glue: used in anytrack-app to trigger a file download for
+# JSON/CSV export (NSH has `pick_files` for upload but no download primitive,
+# so we fall back to creating a Blob URL and clicking an <a> element). Pinned
+# to the wasm-bindgen minor that nsh already pulls in — the CLI (0.2.130) and
+# the runtime crate must match exactly; see the README's Prerequisites.
+wasm-bindgen = "=0.2.130"
+web-sys = "0.3"
+js-sys = "0.3"
+
 [profile.release]
 lto = "thin"
 codegen-units = 1

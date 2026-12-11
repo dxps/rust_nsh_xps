@@ -13,6 +13,7 @@ crate-type = ["lib", "cdylib"]
 anytrack-core.workspace = true
 chrono.workspace = true
 env_logger.workspace = true
+log.workspace = true
 nsh-core.workspace = true
 nsh-base.workspace = true
 rust_decimal.workspace = true
@@ -25,8 +26,22 @@ serde_json.workspace = true
 # - `chrono::Utc::now()` otherwise calls `SystemTime::now()`, which is
 #   unimplemented on this target and panics at runtime. The `wasmbind`
 #   feature routes it through `js_sys::Date.now()`.
+# - `wasm-bindgen` + `web-sys` back the download helper in `io.rs` that
+#   turns an exported JSON/CSV string into a browser file save.
 # Cargo unifies features across the graph, so bumping them here also
 # turns them on for the copies pulled in by `anytrack-core`.
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 uuid = { workspace = true, features = ["js"] }
 chrono = { workspace = true, features = ["wasmbind"] }
+wasm-bindgen = { workspace = true }
+js-sys = { workspace = true }
+web-sys = { workspace = true, features = [
+    "Blob",
+    "BlobPropertyBag",
+    "Document",
+    "Element",
+    "HtmlAnchorElement",
+    "HtmlElement",
+    "Url",
+    "Window",
+] }

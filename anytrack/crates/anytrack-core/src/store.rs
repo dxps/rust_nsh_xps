@@ -11,8 +11,10 @@ use crate::entry::{Entry, EntryId, EntryKind, TimeSpan};
 pub enum StoreError {
     #[error("category {0:?} not found")]
     CategoryNotFound(CategoryId),
+
     #[error("entry {0:?} not found")]
     EntryNotFound(EntryId),
+
     #[error("store lock poisoned")]
     Poisoned,
 }
@@ -121,9 +123,7 @@ pub fn summarize<I: IntoIterator<Item = Entry>>(entries: I) -> HashMap<CategoryI
                 totals.time = totals.time.saturating_add(duration);
             }
             EntryKind::Money { value } => {
-                if let Some(bucket) =
-                    totals.money.iter_mut().find(|(c, _)| c == &value.currency)
-                {
+                if let Some(bucket) = totals.money.iter_mut().find(|(c, _)| c == &value.currency) {
                     bucket.1 += value.amount;
                 } else {
                     totals.money.push((value.currency, value.amount));

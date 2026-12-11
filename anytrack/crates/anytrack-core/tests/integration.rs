@@ -1,3 +1,4 @@
+use anytrack_core::io::{export_csv, export_json, import_csv, import_json, IoError, Snapshot};
 use anytrack_core::store::{summarize, CategoryTotals};
 use anytrack_core::summary::{bucket_label, summarize_by_period, PeriodBucket};
 use anytrack_core::{
@@ -190,6 +191,117 @@ fn summarize_by_period_groups_and_sorts_newest_first() {
         jan_work.money,
         vec![("EUR".to_string(), dec!(10)), ("USD".to_string(), dec!(5))],
     );
+}
+
+#[test]
+fn json_snapshot_round_trips() {
+    let work = Category::new("Work", "#3b82f6");
+    let coffee = Category::new("Coffee", "#a855f7");
+    let entries = vec![
+        Entry {
+            id: EntryId::new(),
+            category_id: work.id,
+            kind: EntryKind::Time {
+                duration: TimeSpan::from_minutes(45),
+            },
+            note: "wrote tests".into(),
+            at: Utc.with_ymd_and_hms(2026, 12, 11, 9, 0, 0).unwrap(),
+        },
+        Entry {
+            id: EntryId::new(),
+            category_id: coffee.id,
+            kind: EntryKind::Count {
+                value: 3,
+                unit: Some("cup".into()),
+            },
+            note: String::new(),
+            at: Utc.with_ymd_and_hms(2026, 12, 11, 9, 5, 0).unwrap(),
+        },
+    ];
+    let snap = Snapshot::new(vec![work, coffee], entries);
+    let text = export_json(&snap);
+    let round = import_json(&text).unwrap();
+    assert_eq!(round, snap);
+}
+
+#[test]
+fn json_import_rejects_future_versions() {
+    let text = r#"{"version":9999,"categories":[],"entries":[]}"#;
+    let err = import_json(text).unwrap_err();
+    assert!(matches!(err, IoError::UnsupportedVersion(9999)));
+}
+
+#[test]
+fn csv_export_and_import_denormalizes_categories_by_name() {
+    let work = Category::new("Work", "#3b82f6");
+    let coffee = Category::new("Coffee", "#a855f7");
+    let entries = vec![
+        Entry {
+            id: EntryId::new(),
+            category_id: work.id,
+            kind: EntryKind::Time {
+                duration: TimeSpan::from_seconds(1500),
+            },
+            note: "note, with comma".into(),
+            at: Utc.with_ymd_and_hms(2026, 12, 11, 9, 0, 0).unwrap(),
+        },
+        Entry {
+            id: EntryId::new(),
+            category_id: work.id,
+            kind: EntryKind::Money {
+                value: Money::new(dec!(12.50), "EUR"),
+            },
+            note: "domain book".into(),
+            at: Utc.with_ymd_and_hms(2026, 12, 11, 9, 5, 0).unwrap(),
+        },
+        Entry {
+            id: EntryId::new(),
+            category_id: coffee.id,
+            kind: EntryKind::Count {
+                value: 3,
+                unit: Some("cup".into()),
+            },
+            note: String::new(),
+            at: Utc.with_ymd_and_hms(2026, 12, 11, 10, 0, 0).unwrap(),
+        },
+    ];
+    let csv = export_csv(&[work.clone(), coffee.clone()], &entries);
+    assert!(csv.starts_with("at,category,kind,amount,currency,unit,note\n"));
+    assert!(csv.contains("\"note, with comma\""));
+    assert!(csv.contains("Work,time,1500,,,"));
+    assert!(csv.contains("Coffee,count,3,,cup,"));
+
+    let (cats, imported) = import_csv(&csv).unwrap();
+    // Two distinct names, in the order they first appeared.
+    assert_eq!(cats.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), vec!["Work", "Coffee"]);
+    assert_eq!(imported.len(), 3);
+    let work_import = &cats.iter().find(|c| c.name == "Work").unwrap().id;
+    let work_rows: Vec<&Entry> = imported.iter().filter(|e| &e.category_id == work_import).collect();
+    assert_eq!(work_rows.len(), 2);
+    let time_row = work_rows
+        .iter()
+        .find(|e| matches!(e.kind, EntryKind::Time { .. }))
+        .unwrap();
+    assert_eq!(time_row.note, "note, with comma");
+    let EntryKind::Time { duration } = &time_row.kind else {
+        unreachable!();
+    };
+    assert_eq!(*duration, TimeSpan::from_seconds(1500));
+}
+
+#[test]
+fn csv_import_rejects_unknown_kind() {
+    let bad = "at,category,kind,amount,currency,unit,note\n\
+               2026-12-11T09:00:00Z,Work,fishing,1,,,\n";
+    let err = import_csv(bad).unwrap_err();
+    assert!(matches!(err, IoError::Csv(_)));
+}
+
+#[test]
+fn csv_import_rejects_wrong_header() {
+    let bad = "at,category,kind\n2026-12-11T09:00:00Z,Work,time\n";
+    let err = import_csv(bad).unwrap_err();
+    assert!(matches!(err, IoError::Csv(_)));
 }
 
 #[test]
