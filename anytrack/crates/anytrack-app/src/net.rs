@@ -4,14 +4,14 @@
 //! shape on the wire is [`anytrack_core::Snapshot`], the same type the
 //! JSON import/export uses, so the two features share one data format.
 //!
-//! The backend base URL is computed from `window.location`:
-//!
-//! - When the page is served by the backend itself (same origin), we
-//!   use the current origin and the API lives at `/api/state`.
-//! - Any other origin (an `nsh run` dev session on :8790, :8791, …, or
-//!   even `file://`) is assumed to be a dev setup where the backend
-//!   runs separately on `:8080`; we redirect there. CORS is permissive
-//!   on that server so the browser lets it through.
+//! The backend is assumed to be the same origin that served the page —
+//! the recommended dev loop runs `anytrack-server` as the only HTTP
+//! server and lets it serve both `/api/*` and the UI bundle. If you
+//! instead serve the UI from somewhere else (an `nsh run` dev session
+//! on :8790, `file://`, a static CDN during a preview), that origin
+//! won't have an API to answer and the app stays in local-only mode
+//! on localStorage — nothing is lost, but changes don't sync until
+//! you reload the page from the backend's URL.
 
 #![cfg(target_arch = "wasm32")]
 
@@ -19,12 +19,6 @@ use anytrack_core::Snapshot;
 use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::JsFuture;
 use web_sys::{Request, RequestInit, RequestMode, Response};
-
-/// Port the `anytrack-server` binary listens on by default. Any origin
-/// whose port isn't this one is treated as "served elsewhere" (nsh run
-/// on 8790/8791/…, a packaged preview, file://) and gets its API
-/// requests redirected here.
-const BACKEND_DEV_PORT: &str = "8080";
 
 /// Outcome of the boot-time `GET /api/state`. The caller uses it to
 /// decide whether to overwrite the local (seeded or localStorage) state
@@ -116,24 +110,14 @@ pub async fn put_state(snapshot: Snapshot) -> Result<(), String> {
     Ok(())
 }
 
-/// Computes the absolute URL for an API `path`, redirecting the `nsh
-/// run` dev port to the backend's dev port. Returns `None` off-browser
-/// (should never happen in practice) or when the origin is opaque.
+/// Absolute URL of an API `path` on the page's own origin. `location.origin`
+/// already joins protocol, host and port (with no trailing slash), so we
+/// just concatenate the path. Returns `None` off-browser or when the
+/// origin is opaque (e.g. `file://` with `null` origin).
 fn api_url(path: &str) -> Option<String> {
-    let window = web_sys::window()?;
-    let location = window.location();
-    let protocol = location.protocol().ok()?;
-    let hostname = location.hostname().ok()?;
-    let port = location.port().ok()?;
-    let effective_port = if port.is_empty() || port == BACKEND_DEV_PORT {
-        port
-    } else {
-        BACKEND_DEV_PORT.to_string()
-    };
-    let authority = if effective_port.is_empty() {
-        hostname
-    } else {
-        format!("{hostname}:{effective_port}")
-    };
-    Some(format!("{protocol}//{authority}{path}"))
+    let origin = web_sys::window()?.location().origin().ok()?;
+    if origin == "null" {
+        return None;
+    }
+    Some(format!("{origin}{path}"))
 }

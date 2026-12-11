@@ -179,34 +179,51 @@ The `anytrack-server` crate is a single axum binary with two jobs:
    `anytrack-sqlite` crate — `GET /api/state` returns the current
    [`Snapshot`](crates/anytrack-core/src/io.rs) (same shape as the JSON
    import/export), `PUT /api/state` replaces it.
-2. Serve the frontend's packaged build at `/` (output of
-   `nsh package anytrack --target web`, lands in
-   [`.nsh/out`](.nsh/out)).
+2. Serve the frontend's packaged build at `/`, so the UI and the API
+   live on the same origin (no CORS, no second port to remember).
+
+### Dev loop — two terminals, one URL
+
+The sibling scripts at the repo root split the two jobs:
+
+```bash
+# Terminal 1 — rebuild the UI on every code change (release build,
+# always writes to anytrack/.nsh/out/AnyTrack/).
+./run_dev_anytrack_ui.sh
+
+# Terminal 2 — run the backend; cargo-watch restarts it on changes
+# under anytrack/crates/{anytrack-server,anytrack-sqlite,anytrack-core}.
+./run_dev_anytrack_server.sh
+```
+
+Then open <http://127.0.0.1:8080>. The page served by the backend and
+the `GET`/`PUT /api/state` calls share the origin, so the frontend just
+calls `/api/state` — no CORS preflight, no config. Reload after a UI
+rebuild lands (the frontend bundle is content-hashed; the browser picks
+up the new filenames straight from the fresh `index.html`).
+
+Both scripts need [`cargo-watch`](https://crates.io/crates/cargo-watch)
+(`cargo install cargo-watch --locked`) and the frontend one also needs
+the `nsh` CLI from the Prerequisites.
+
+### One-off / production run
 
 Build the frontend once with `nsh package`, then run the backend:
 
 ```bash
+cd anytrack
+nsh package . --target web
 cargo run -p anytrack-server --release -- \
-  --port 8080 --db ./anytrack.db --static-dir ./anytrack/.nsh/out
+  --port 8080 --db ./anytrack.db --static-dir ./.nsh/out/AnyTrack
 ```
 
-Open <http://127.0.0.1:8080> — the frontend is same-origin to the API,
-so no extra setup. Entries you add are PUT to the backend, written to
-SQLite, and come back on the next page load.
+Open <http://127.0.0.1:8080>. The entries you add are PUT to the
+backend, written to SQLite, and come back on the next page load, from
+any browser that reaches the same URL.
 
-**During `nsh run` dev:** the frontend is served by NSH on a port other
-than 8080 (default 8790; 8791 if that one is occupied). Anywhere it
-isn't the backend's port, it treats the backend as separate and sends
-API calls to `http://127.0.0.1:8080`; CORS on the backend is permissive
-so the browser lets those through. Start the backend in a second
-terminal:
-
-```bash
-cargo run -p anytrack-server --release -- --port 8080 --db ./anytrack.db --static-dir ./anytrack/.nsh/out
-```
-
-If the backend is down, the frontend silently falls back to localStorage
-only — the app keeps working, nothing is lost beyond that session.
+If the backend is unreachable (page served from somewhere else, backend
+down), the frontend silently falls back to localStorage only — the app
+keeps working and nothing is lost beyond that session.
 
 `--db` picks the SQLite file path (created if missing); `--port` picks
 the HTTP port; `--static-dir` is the directory served at `/`.
