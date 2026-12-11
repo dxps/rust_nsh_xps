@@ -25,6 +25,9 @@
 #[cfg(feature = "live-reload")]
 mod live_reload;
 
+#[cfg(feature = "dev-proxy")]
+mod dev_proxy;
+
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -54,6 +57,12 @@ struct Args {
     /// `nsh package anytrack --target web`).
     #[arg(long, default_value = "anytrack/.nsh/out")]
     static_dir: PathBuf,
+    /// Dev-only: reverse-proxy everything that isn't `/api/*` to this
+    /// upstream URL (typically an `nsh run` session on 8790). Takes
+    /// effect only when the binary was built with
+    /// `--features dev-proxy`; otherwise it is accepted but ignored.
+    #[arg(long)]
+    proxy_to: Option<String>,
 }
 
 #[derive(Clone)]
@@ -89,14 +98,43 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let app = Router::new().nest("/api", api);
 
+    // Behind the `dev-proxy` feature: when `--proxy-to <url>` is given,
+    // forward every non-`/api/*` request to `url` (an nsh dev server).
+    // Takes precedence over the live-reload static workflow since it
+    // replaces the UI-serving path entirely.
+    #[cfg(feature = "dev-proxy")]
+    let (app, proxying) = match &args.proxy_to {
+        Some(upstream) => (dev_proxy::wire(app, upstream), true),
+        None => (app, false),
+    };
+    #[cfg(not(feature = "dev-proxy"))]
+    let proxying = false;
+    #[cfg(not(feature = "dev-proxy"))]
+    if args.proxy_to.is_some() {
+        tracing::warn!("--proxy-to is set but the binary was built without the dev-proxy feature; ignoring");
+    }
+
     // Behind the `live-reload` feature: watch `static_dir`, serve an SSE
     // endpoint, and intercept `/` + `/index.html` to inject the reload
     // client. All other asset paths fall through to the static service.
+    // Skipped when the proxy is active — nsh handles hot-reload itself.
     #[cfg(feature = "live-reload")]
-    let app = live_reload::wire(app, &args.static_dir);
+    let app = if proxying {
+        app
+    } else {
+        live_reload::wire(app, &args.static_dir)
+    };
+
+    // Static fallback: serve files from `--static-dir`. When the proxy
+    // is active it will match `/` first, so this is only reached if the
+    // proxy chain lets a request through (it doesn't, in practice).
+    let app = if proxying {
+        app
+    } else {
+        app.fallback_service(static_service)
+    };
 
     let app = app
-        .fallback_service(static_service)
         .layer(CorsLayer::permissive())
         .layer(TraceLayer::new_for_http());
 

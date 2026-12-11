@@ -21,8 +21,12 @@ set -eu
 PORT=8080
 DB=./anytrack.db
 # `nsh package` writes the site under `.nsh/out/<display-name>/`; for
-# this app that's "AnyTrack" (see `nsh.json`).
+# this app that's "AnyTrack" (see `nsh.json`). Only used as a fallback
+# when --proxy-to isn't in effect.
 STATIC_DIR=./.nsh/out/AnyTrack
+# Upstream the dev-proxy forwards non-/api/* to. This matches the port
+# that `run_dev_anytrack_ui.sh` passes to `nsh run`.
+PROXY_TO=http://127.0.0.1:8790
 
 if ! command -v cargo-watch >/dev/null 2>&1; then
     echo "cargo-watch is not installed; this script needs it." >&2
@@ -40,7 +44,7 @@ cd "$SCRIPT_DIR/anytrack"
 # Build the default server argv. If the caller passed any args, forward
 # them verbatim instead of the defaults — simpler than trying to merge.
 if [ "$#" -eq 0 ]; then
-    set -- --port "$PORT" --db "$DB" --static-dir "$STATIC_DIR"
+    set -- --port "$PORT" --db "$DB" --static-dir "$STATIC_DIR" --proxy-to "$PROXY_TO"
 fi
 
 # `-w` paths are relative to where cargo watch starts (the workspace
@@ -52,4 +56,4 @@ exec cargo watch \
     -w crates/anytrack-core/src \
     -w crates/anytrack-server/Cargo.toml \
     -w Cargo.toml \
-    -x "run -p anytrack-server --features live-reload -- $*"
+    -x "run -p anytrack-server --features live-reload,dev-proxy -- $*"

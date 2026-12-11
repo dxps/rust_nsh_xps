@@ -11,12 +11,16 @@ name = "anytrack-server"
 path = "src/main.rs"
 
 [features]
-# Off by default: a production build does not compile the file watcher
-# or the SSE endpoint. The dev launcher script turns this on.
+# Off by default: a production build does not compile any of the dev
+# conveniences below. The dev launcher scripts turn them on.
 default = []
 # Dev-only: watch the `static-dir` and tell every open browser tab to
-# reload when the UI bundle changes.
+# reload when the UI bundle changes. Pair with `nsh package` output.
 live-reload = ["dep:notify", "dep:tokio-stream"]
+# Dev-only: forward every request that isn't `/api/*` to an `nsh run`
+# session (typically on :8790). Keeps the UI and the API on one origin
+# while letting nsh handle hot-reload and incremental wasm rebuilds.
+dev-proxy = ["dep:axum-reverse-proxy", "dep:tower"]
 
 [dependencies]
 anytrack-core.workspace = true
@@ -35,3 +39,5 @@ tracing-subscriber.workspace = true
 # default (production) build.
 notify = { workspace = true, optional = true }
 tokio-stream = { workspace = true, optional = true }
+axum-reverse-proxy = { workspace = true, optional = true }
+tower = { workspace = true, optional = true }

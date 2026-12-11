@@ -187,68 +187,72 @@ The `anytrack-server` crate is a single axum binary with two jobs:
 The sibling scripts at the repo root split the two jobs:
 
 ```bash
-# Terminal 1 — rebuild the UI on every code change with a fast dev
-# profile (LTO off, more codegen units, opt-level 1); writes to
-# anytrack/.nsh/out/AnyTrack/. Expect ~11s per incremental rebuild
-# after a one-off ~50s pass the first time (nsh's own crates
-# recompile under the new profile). Bundle: ~9MB vs the ~5MB shipping
-# bundle — fine for dev, not what you ship.
+# Terminal 1 — run the nsh dev server on :8790. It does ~3s
+# incremental wasm rebuilds and its own WebSocket-based hot-reload.
 ./run_dev_anytrack_ui.sh
 
-# Terminal 2 — run the backend with live-reload compiled in;
+# Terminal 2 — run the backend on :8080 with the dev proxy on; it
+# serves /api/* from SQLite and forwards everything else to :8790.
 # cargo-watch restarts it on backend-code changes under
 # anytrack/crates/{anytrack-server,anytrack-sqlite,anytrack-core}.
 ./run_dev_anytrack_server.sh
 ```
 
-Then open <http://127.0.0.1:8080>. The page served by the backend and
-the `GET`/`PUT /api/state` calls share the origin, so the frontend just
-calls `/api/state` — no CORS preflight, no config.
+Then open <http://127.0.0.1:8080>. The page and the `GET`/`PUT /api/state`
+calls share one origin, so the frontend just calls `/api/state` —
+no CORS preflight, no config. The dev proxy keeps nsh's hot-reload
+working through the backend (including the WebSocket upgrade), so
+you edit a `.rs` file and a few seconds later the tab updates on its
+own.
 
-#### What happens from a saved `.rs` file to a reloaded tab
+#### What happens from a saved `.rs` file to an updated tab
 
-The UI script and the backend's `live-reload` feature form a small pipe
-that a single save flows through, with no manual action in between:
+With the dev-proxy wiring, a save flows through the two terminals
+without any manual action on your part:
 
 1. **Save a `.rs` file under `anytrack/crates/anytrack-app/src/` (or
-   `anytrack-core/src/`).** Terminal 1's `cargo watch` sees the write
-   and reruns `nsh package . --target web` — Cargo's incremental cache
-   means the rebuild is usually a few seconds, not the first-build
-   minute.
-2. **`nsh package` writes the hashed bundle to
-   `anytrack/.nsh/out/AnyTrack/`** — `index.html`, `nsh.<hash>.wasm`,
-   `nsh.<hash>.js`, …, plus pre-compressed `.br`/`.gz` siblings. The
-   filenames of every asset but `index.html` carry a content hash, so
-   the new build and the old can coexist on disk mid-swap.
-3. **The backend's watcher sees the writes.** In Terminal 2, the
-   `notify` watcher attached to `--static-dir` emits a burst of
-   file-system events; a 300 ms debounce collapses them into one
-   "something changed" signal per build.
-4. **The server broadcasts a reload over SSE.** Every tab holding
-   `GET /__live_reload` open receives a `event: reload` message. The
-   server's log records it as `live-reload: reloading N tab(s)`.
-5. **The `<script src="/__live_reload.js" defer>` the server spliced
-   into `index.html` runs `location.reload()`.** The browser requests
-   `/` again, the server serves the fresh `index.html` (with
-   `Cache-Control: no-cache, must-revalidate` so it never comes from
-   the cache), and the new hashed asset filenames in it pull down the
-   new `nsh.<new-hash>.wasm` and friends while the stale ones stay
-   quietly cached.
-6. **The app boots on the new bundle, re-syncs `GET /api/state`** —
-   the backend's SQLite still has whatever you were working with, so
-   the data you added before the reload is right there.
+   `anytrack-core/src/`).** Terminal 1's `nsh run` sees the write and
+   does an incremental wasm rebuild — typically ~2-3 seconds,
+   whatever Cargo's incremental cache can skip.
+2. **nsh tells the browser via WebSocket.** nsh holds a `ws://.../ws`
+   from every connected tab for its hot-reload. On rebuild it sends a
+   message and the page updates — either in place or with a short
+   reload, depending on what changed.
+3. **That WebSocket is tunnelled through the backend.** The browser's
+   WS connection opens against `ws://127.0.0.1:8080/ws`; the backend's
+   `dev-proxy` feature sees the upgrade request, rewrites the `Origin`
+   header to match the upstream (nsh enforces a same-origin check),
+   and forwards it to `ws://127.0.0.1:8790/ws`. The same applies to
+   every plain HTTP request for `/`, `/nsh.js`, `/nsh.wasm`, etc.
+4. **`/api/*` stays on the backend.** Anything matching the API
+   routes is handled locally by axum, not forwarded. The frontend's
+   `net.rs` calls `location.origin + /api/state`, so same-origin just
+   works — no CORS preflight, no explicit backend URL.
+5. **Backend code changes take a different path.** Terminal 2's own
+   `cargo watch` rebuilds and restarts the binary; nsh's WebSocket
+   hiccups while that happens and silently reconnects.
 
-Backend-only changes (editing `anytrack-server`, `anytrack-sqlite` or
-`anytrack-core`) take a different path: Terminal 2's own `cargo watch`
-rebuilds and restarts the binary. Open tabs don't reload for this on
-their own — the SSE connection just drops and `EventSource` reconnects
-once the server is back; the next UI build will reload them as usual.
+#### When to use the older `live-reload` workflow instead
 
-The `live-reload` feature is compiled in only for the dev script (which
-passes `--features live-reload` to `cargo run`). The default build —
-including the `cargo run -p anytrack-server --release` line in the next
-section — pulls in none of this code and none of its deps (`notify`,
-`tokio-stream`).
+The `live-reload` feature from the previous commit still works — the
+backend watches `--static-dir`, serves an SSE endpoint at
+`/__live_reload`, and splices a reload client into `index.html` —
+and the two features coexist in the dev build. Use it instead of the
+proxy when:
+
+- nsh's dev server isn't working on your machine (version mismatch,
+  port conflict, …) — run `./build_anytrack_ui.sh` on each change
+  and the backend serves the packaged output from
+  `anytrack/.nsh/out/AnyTrack/`, reloading tabs via SSE when it sees
+  the new files.
+- You want the backend to stay fully self-contained (no second
+  process to launch).
+
+Both features are compiled in by `run_dev_anytrack_server.sh`
+(`--features live-reload,dev-proxy`). The proxy takes precedence
+when `--proxy-to` is set; otherwise the live-reload path is used.
+The default (release) build pulls in neither, together with none of
+their deps (`notify`, `tokio-stream`, `axum-reverse-proxy`, `tower`).
 
 Both scripts need [`cargo-watch`](https://crates.io/crates/cargo-watch)
 (`cargo install cargo-watch --locked`) and the frontend one also needs

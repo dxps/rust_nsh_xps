@@ -60,6 +60,15 @@ clap = { version = "=4.6.10", features = ["derive"] }
 notify = "=9.0.0"
 tokio-stream = { version = "=0.1.19", features = ["sync"] }
 
+# Used only behind the `anytrack-server/dev-proxy` feature — a
+# reverse proxy that forwards non-`/api/*` requests to an `nsh run`
+# session. `default-features = false` drops the TLS backends (we only
+# ever proxy to localhost).
+axum-reverse-proxy = { version = "=2.4.0", default-features = false }
+# Used only behind `anytrack-server/dev-proxy` for the `map_request`
+# layer that rewrites the WebSocket Origin header before forwarding.
+tower = { version = "=0.5.3", features = ["util"] }
+
 # UI (NSH, Rust-only). Pinned to v0.9.0 per https://github.com/longbridge/nsh/releases.
 # nsh-core is the base dependency; `nsh-base` carries the widget set
 # (Button, NavStack, NumberInput, Toolbar, Dialog, …). The `nsh` CLI
