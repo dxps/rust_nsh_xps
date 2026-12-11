@@ -182,7 +182,7 @@ The `anytrack-server` crate is a single axum binary with two jobs:
 2. Serve the frontend's packaged build at `/`, so the UI and the API
    live on the same origin (no CORS, no second port to remember).
 
-### Dev loop — two terminals, one URL
+### Dev loop — two terminals, one URL, auto-reloading browser
 
 The sibling scripts at the repo root split the two jobs:
 
@@ -191,16 +191,60 @@ The sibling scripts at the repo root split the two jobs:
 # always writes to anytrack/.nsh/out/AnyTrack/).
 ./run_dev_anytrack_ui.sh
 
-# Terminal 2 — run the backend; cargo-watch restarts it on changes
-# under anytrack/crates/{anytrack-server,anytrack-sqlite,anytrack-core}.
+# Terminal 2 — run the backend with live-reload compiled in;
+# cargo-watch restarts it on backend-code changes under
+# anytrack/crates/{anytrack-server,anytrack-sqlite,anytrack-core}.
 ./run_dev_anytrack_server.sh
 ```
 
 Then open <http://127.0.0.1:8080>. The page served by the backend and
 the `GET`/`PUT /api/state` calls share the origin, so the frontend just
-calls `/api/state` — no CORS preflight, no config. Reload after a UI
-rebuild lands (the frontend bundle is content-hashed; the browser picks
-up the new filenames straight from the fresh `index.html`).
+calls `/api/state` — no CORS preflight, no config.
+
+#### What happens from a saved `.rs` file to a reloaded tab
+
+The UI script and the backend's `live-reload` feature form a small pipe
+that a single save flows through, with no manual action in between:
+
+1. **Save a `.rs` file under `anytrack/crates/anytrack-app/src/` (or
+   `anytrack-core/src/`).** Terminal 1's `cargo watch` sees the write
+   and reruns `nsh package . --target web` — Cargo's incremental cache
+   means the rebuild is usually a few seconds, not the first-build
+   minute.
+2. **`nsh package` writes the hashed bundle to
+   `anytrack/.nsh/out/AnyTrack/`** — `index.html`, `nsh.<hash>.wasm`,
+   `nsh.<hash>.js`, …, plus pre-compressed `.br`/`.gz` siblings. The
+   filenames of every asset but `index.html` carry a content hash, so
+   the new build and the old can coexist on disk mid-swap.
+3. **The backend's watcher sees the writes.** In Terminal 2, the
+   `notify` watcher attached to `--static-dir` emits a burst of
+   file-system events; a 300 ms debounce collapses them into one
+   "something changed" signal per build.
+4. **The server broadcasts a reload over SSE.** Every tab holding
+   `GET /__live_reload` open receives a `event: reload` message. The
+   server's log records it as `live-reload: reloading N tab(s)`.
+5. **The `<script src="/__live_reload.js" defer>` the server spliced
+   into `index.html` runs `location.reload()`.** The browser requests
+   `/` again, the server serves the fresh `index.html` (with
+   `Cache-Control: no-cache, must-revalidate` so it never comes from
+   the cache), and the new hashed asset filenames in it pull down the
+   new `nsh.<new-hash>.wasm` and friends while the stale ones stay
+   quietly cached.
+6. **The app boots on the new bundle, re-syncs `GET /api/state`** —
+   the backend's SQLite still has whatever you were working with, so
+   the data you added before the reload is right there.
+
+Backend-only changes (editing `anytrack-server`, `anytrack-sqlite` or
+`anytrack-core`) take a different path: Terminal 2's own `cargo watch`
+rebuilds and restarts the binary. Open tabs don't reload for this on
+their own — the SSE connection just drops and `EventSource` reconnects
+once the server is back; the next UI build will reload them as usual.
+
+The `live-reload` feature is compiled in only for the dev script (which
+passes `--features live-reload` to `cargo run`). The default build —
+including the `cargo run -p anytrack-server --release` line in the next
+section — pulls in none of this code and none of its deps (`notify`,
+`tokio-stream`).
 
 Both scripts need [`cargo-watch`](https://crates.io/crates/cargo-watch)
 (`cargo install cargo-watch --locked`) and the frontend one also needs
@@ -208,7 +252,8 @@ the `nsh` CLI from the Prerequisites.
 
 ### One-off / production run
 
-Build the frontend once with `nsh package`, then run the backend:
+Build the frontend once with `nsh package`, then run the backend without
+the live-reload feature:
 
 ```bash
 cd anytrack
@@ -219,7 +264,9 @@ cargo run -p anytrack-server --release -- \
 
 Open <http://127.0.0.1:8080>. The entries you add are PUT to the
 backend, written to SQLite, and come back on the next page load, from
-any browser that reaches the same URL.
+any browser that reaches the same URL. No watcher, no SSE endpoint, no
+injected script — the binary is the API plus `ServeDir` and nothing
+else.
 
 If the backend is unreachable (page served from somewhere else, backend
 down), the frontend silently falls back to localStorage only — the app

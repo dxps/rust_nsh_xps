@@ -16,6 +16,14 @@
 //! CORS is permissive by default so an `nsh run` dev session on :8790
 //! can hit the API on :8080 during development; same-origin production
 //! deployments ignore it.
+//!
+//! Build with `--features live-reload` to compile in a dev-mode file
+//! watcher that reloads every open browser tab when the static bundle
+//! changes; the default/release build never pulls that code in. See
+//! [`live_reload`].
+
+#[cfg(feature = "live-reload")]
+mod live_reload;
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
@@ -79,8 +87,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .append_index_html_on_directories(true)
         .not_found_service(get_service(ServeDir::new(&args.static_dir)));
 
-    let app = Router::new()
-        .nest("/api", api)
+    let app = Router::new().nest("/api", api);
+
+    // Behind the `live-reload` feature: watch `static_dir`, serve an SSE
+    // endpoint, and intercept `/` + `/index.html` to inject the reload
+    // client. All other asset paths fall through to the static service.
+    #[cfg(feature = "live-reload")]
+    let app = live_reload::wire(app, &args.static_dir);
+
+    let app = app
         .fallback_service(static_service)
         .layer(CorsLayer::permissive())
         .layer(TraceLayer::new_for_http());

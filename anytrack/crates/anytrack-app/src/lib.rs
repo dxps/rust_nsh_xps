@@ -16,14 +16,17 @@
 use std::str::FromStr;
 
 use anytrack_core::{
-    Category, CategoryId, CategoryTotals, Entry, EntryId, EntryKind, Money, PeriodBucket,
-    Snapshot, TimeSpan, export_csv, export_json, import_csv, import_json, summarize,
-    summarize_by_period,
+    export_csv, export_json, import_csv, import_json, summarize, summarize_by_period, Category,
+    CategoryId, CategoryTotals, Entry, EntryId, EntryKind, Money, PeriodBucket, Snapshot, TimeSpan,
 };
 use nsh_base::{button, theme};
 use nsh_core::{
-    element::desktop::window as app_window, element::input, file_dialog::FileFilter,
-    picker::{FilePickRequest, PickedStatus}, prelude::*, storage::Storage,
+    element::desktop::window as app_window,
+    element::input,
+    file_dialog::FileFilter,
+    picker::{FilePickRequest, PickedStatus},
+    prelude::*,
+    storage::Storage,
 };
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
@@ -64,8 +67,9 @@ struct AppState {
 /// to the same `CategoryId` on every device, so the frontend's first
 /// boot and the backend's first bootstrap don't fight over a brand-new
 /// random id on each reload.
-const SEED_NAMESPACE: uuid::Uuid =
-    uuid::Uuid::from_bytes([0xa2, 0x7f, 0xa4, 0xbc, 0x3b, 0x6d, 0x4f, 0x1c, 0x9a, 0x44, 0x1d, 0x7e, 0xf0, 0x11, 0x2a, 0x33]);
+const SEED_NAMESPACE: uuid::Uuid = uuid::Uuid::from_bytes([
+    0xa2, 0x7f, 0xa4, 0xbc, 0x3b, 0x6d, 0x4f, 0x1c, 0x9a, 0x44, 0x1d, 0x7e, 0xf0, 0x11, 0x2a, 0x33,
+]);
 
 impl AppState {
     fn seeded() -> Self {
@@ -380,10 +384,13 @@ fn kind_tabs(kind: Signal<KindTab>) -> impl IntoElement {
                 .border_1()
                 .border_color(rgb(0xd1d5db))
                 .selected_style(|s| s.bg(rgb(0x111827)).border_color(rgb(0x111827)))
-                .child(
-                    text(k.label())
-                        .text_color(move || if kind.get() == k { rgb(0xffffff) } else { rgb(0x111827) }),
-                ),
+                .child(text(k.label()).text_color(move || {
+                    if kind.get() == k {
+                        rgb(0xffffff)
+                    } else {
+                        rgb(0x111827)
+                    }
+                })),
         );
     }
     row
@@ -405,15 +412,13 @@ fn category_chips(selected: Signal<Option<CategoryId>>) -> impl IntoElement {
                 .border_1()
                 .border_color(rgb(0xd1d5db))
                 .selected_style(|s| s.bg(rgb(0x111827)).border_color(rgb(0x111827)))
-                .child(
-                    text(name.clone()).text_color(move || {
-                        if selected.get() == Some(cid) {
-                            rgb(0xffffff)
-                        } else {
-                            rgb(0x111827)
-                        }
-                    }),
-                ),
+                .child(text(name.clone()).text_color(move || {
+                    if selected.get() == Some(cid) {
+                        rgb(0xffffff)
+                    } else {
+                        rgb(0x111827)
+                    }
+                })),
         );
     }
     row
@@ -438,9 +443,7 @@ fn summary_card() -> impl IntoElement {
             // Prefix the key with the group so switching groups forces
             // every section to re-mount instead of trying to map "All" to
             // "2026-12-11" and so on.
-            |(label, _): &SummarySection| {
-                label.clone().unwrap_or_else(|| "__all__".to_string())
-            },
+            |(label, _): &SummarySection| label.clone().unwrap_or_else(|| "__all__".to_string()),
             // `dynamic(...)` is the reactive-child escape hatch: `each`
             // reuses a row whose key is unchanged and hands us a signal
             // that follows its data; without `dynamic` we'd build the
@@ -477,7 +480,10 @@ fn build_sections(state: &AppState, group: Group) -> Vec<SummarySection> {
 /// Filters out categories with nothing to show in the given bucket and
 /// returns the rest in seeded order, so the UI stays stable as entries
 /// come and go.
-fn per_category_rows<F>(categories: &[Category], mut totals_for: F) -> Vec<(Category, CategoryTotals)>
+fn per_category_rows<F>(
+    categories: &[Category],
+    mut totals_for: F,
+) -> Vec<(Category, CategoryTotals)>
 where
     F: FnMut(&CategoryId) -> Option<CategoryTotals>,
 {
@@ -487,16 +493,16 @@ where
         .collect()
 }
 
-fn render_section(label: Option<String>, rows: Vec<(Category, CategoryTotals)>) -> impl IntoElement {
+fn render_section(
+    label: Option<String>,
+    rows: Vec<(Category, CategoryTotals)>,
+) -> impl IntoElement {
     let mut block = view().flex_col().gap_2();
     if let Some(l) = label {
         block = block.child(text(l).text_color(rgb(0x6b7280)));
     }
     if rows.is_empty() {
-        block = block.child(
-            text("(no entries)")
-                .text_color(rgb(0x9ca3af)),
-        );
+        block = block.child(text("(no entries)").text_color(rgb(0x9ca3af)));
     } else {
         for (c, t) in rows {
             block = block.child(summary_row(&c, &t));
@@ -519,15 +525,13 @@ fn group_tabs(group: Signal<Group>) -> impl IntoElement {
                 .border_1()
                 .border_color(rgb(0xd1d5db))
                 .selected_style(|s| s.bg(rgb(0x111827)).border_color(rgb(0x111827)))
-                .child(
-                    text(g.label()).text_color(move || {
-                        if group.get() == g {
-                            rgb(0xffffff)
-                        } else {
-                            rgb(0x111827)
-                        }
-                    }),
-                ),
+                .child(text(g.label()).text_color(move || {
+                    if group.get() == g {
+                        rgb(0xffffff)
+                    } else {
+                        rgb(0x111827)
+                    }
+                })),
         );
     }
     row
@@ -584,7 +588,7 @@ fn io_bar() -> impl IntoElement {
         .border_color(rgb(0xe5e7eb))
         .child(text("Import / export").text_lg())
         .child(
-            text("Importing REPLACES your current data; export a backup first.")
+            text("Importing replaces your current data, so you may export a backup first.")
                 .text_color(rgb(0x6b7280)),
         )
         .child(
@@ -611,9 +615,7 @@ fn io_button(label: &'static str, on_press: fn()) -> impl IntoElement {
 }
 
 fn on_export_json() {
-    let snap = state().with_untracked(|s| {
-        Snapshot::new(s.categories.clone(), s.entries.clone())
-    });
+    let snap = state().with_untracked(|s| Snapshot::new(s.categories.clone(), s.entries.clone()));
     let body = export_json(&snap);
     download("anytrack.json", "application/json", &body);
 }
@@ -624,21 +626,17 @@ fn on_export_csv() {
 }
 
 fn on_import_json() {
-    pick_and_apply(
-        FileFilter::new("JSON", ["json"]),
-        |text| {
-            import_json(text)
-                .map(|snap| (snap.categories, snap.entries))
-                .map_err(|e| e.to_string())
-        },
-    );
+    pick_and_apply(FileFilter::new("JSON", ["json"]), |text| {
+        import_json(text)
+            .map(|snap| (snap.categories, snap.entries))
+            .map_err(|e| e.to_string())
+    });
 }
 
 fn on_import_csv() {
-    pick_and_apply(
-        FileFilter::new("CSV", ["csv"]),
-        |text| import_csv(text).map_err(|e| e.to_string()),
-    );
+    pick_and_apply(FileFilter::new("CSV", ["csv"]), |text| {
+        import_csv(text).map_err(|e| e.to_string())
+    });
 }
 
 /// Shared pick-then-replace flow: pop the platform file picker, decode
@@ -743,15 +741,13 @@ fn build_kind(tab: KindTab, raw: &str) -> Option<EntryKind> {
         KindTab::Time => v.parse::<u64>().ok().map(|seconds| EntryKind::Time {
             duration: TimeSpan::from_seconds(seconds),
         }),
-        KindTab::Money => Decimal::from_str(v)
-            .ok()
-            .map(|amount| EntryKind::Money {
-                value: Money::new(amount, "USD"),
-            }),
-        KindTab::Count => v.parse::<u64>().ok().map(|value| EntryKind::Count {
-            value,
-            unit: None,
+        KindTab::Money => Decimal::from_str(v).ok().map(|amount| EntryKind::Money {
+            value: Money::new(amount, "USD"),
         }),
+        KindTab::Count => v
+            .parse::<u64>()
+            .ok()
+            .map(|value| EntryKind::Count { value, unit: None }),
     }
 }
 

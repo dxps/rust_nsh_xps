@@ -53,6 +53,13 @@ tracing = "=0.1.44"
 tracing-subscriber = { version = "=0.3.23", features = ["env-filter"] }
 clap = { version = "=4.6.10", features = ["derive"] }
 
+# Used only behind the `anytrack-server/live-reload` feature flag — a
+# dev-mode file watcher (notify) that broadcasts over SSE
+# (tokio-stream::wrappers::BroadcastStream) so the browser reloads when
+# the UI bundle is rebuilt. Not compiled into a default/release build.
+notify = "=9.0.0"
+tokio-stream = { version = "=0.1.19", features = ["sync"] }
+
 # UI (NSH, Rust-only). Pinned to v0.9.0 per https://github.com/longbridge/nsh/releases.
 # nsh-core is the base dependency; `nsh-base` carries the widget set
 # (Button, NavStack, NumberInput, Toolbar, Dialog, …). The `nsh` CLI

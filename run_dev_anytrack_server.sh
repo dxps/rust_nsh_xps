@@ -20,7 +20,9 @@ set -eu
 # server; override them with absolute paths to pin a location.
 PORT=8080
 DB=./anytrack.db
-STATIC_DIR=./.nsh/out
+# `nsh package` writes the site under `.nsh/out/<display-name>/`; for
+# this app that's "AnyTrack" (see `nsh.json`).
+STATIC_DIR=./.nsh/out/AnyTrack
 
 if ! command -v cargo-watch >/dev/null 2>&1; then
     echo "cargo-watch is not installed; this script needs it." >&2

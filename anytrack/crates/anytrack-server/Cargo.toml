@@ -10,6 +10,14 @@ publish.workspace = true
 name = "anytrack-server"
 path = "src/main.rs"
 
+[features]
+# Off by default: a production build does not compile the file watcher
+# or the SSE endpoint. The dev launcher script turns this on.
+default = []
+# Dev-only: watch the `static-dir` and tell every open browser tab to
+# reload when the UI bundle changes.
+live-reload = ["dep:notify", "dep:tokio-stream"]
+
 [dependencies]
 anytrack-core.workspace = true
 anytrack-sqlite.workspace = true
@@ -21,3 +29,9 @@ tokio.workspace = true
 tower-http.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
+
+# Behind the `live-reload` feature — a file watcher plus an SSE stream
+# that lets the browser auto-reload on UI changes. Omitted from the
+# default (production) build.
+notify = { workspace = true, optional = true }
+tokio-stream = { workspace = true, optional = true }
