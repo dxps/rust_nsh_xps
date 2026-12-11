@@ -1,8 +1,10 @@
 # AnyTrack
 
-Track anything in pure Rust: time spent on tasks, money in or out, and simple counts.
-Web UI built with [NSH](https://nsh.dev) (Longbridge's Rust-native UI framework,
+Track anything in pure Rust: time spent on tasks, money in or out, and simple counts.<br/>
+Web UI is built with [NSH](https://nsh.dev) (Longbridge's Rust-native UI framework,
 `v0.9.0`), no TypeScript, no Flutter.
+
+<br/>
 
 ## Layout
 
@@ -17,14 +19,23 @@ anytrack/
     │   └── src/
     │       ├── entry.rs         # Entry + EntryKind (Time | Money | Count)
     │       ├── category.rs      # Category
-    │       └── store.rs         # In-memory Store behind a trait
-    └── anytrack-app/            # NSH UI (web app)
+    │       ├── store.rs         # In-memory Store behind a trait
+    │       ├── summary.rs       # Per-day / week / month rollups
+    │       └── io.rs            # JSON + CSV import / export
+    ├── anytrack-app/            # NSH UI (web app)
+    │   └── src/
+    │       ├── lib.rs           # #[native_module], App root, form, list, summary
+    │       └── io.rs            # web-sys download helper (wasm32 only)
+    └── anytrack-sqlite/         # SQLite-backed Store (native only; see below)
         └── src/
-            └── lib.rs           # #[native_module], App root, add-entry form, entries list
+            └── lib.rs           # SqliteStore, rusqlite + bundled sqlite3
 ```
 
 The split lets the core crate compile and test with vanilla `cargo` on any
-machine, while the UI crate needs the NSH toolchain to serve the web build.
+machine; the UI crate needs the NSH toolchain to serve the web build; and
+the SQLite crate targets native hosts only, since `rusqlite` does not
+build for `wasm32-unknown-unknown` (the web app keeps using NSH's
+localStorage-backed `Storage`).
 
 <br/>
 
@@ -159,7 +170,7 @@ is safe for everything but `index.html`.
 
 - [x] Domain model: `Entry`, `EntryKind` (Time / Money / Count), `Category`
 - [x] In-memory `Store` behind a trait
-- [ ] SQLite store (swap behind the same trait, e.g. `rusqlite`)
+- [x] SQLite store (native-only `anytrack-sqlite` crate, `rusqlite` + bundled sqlite3)
 - [x] Richer summaries (by day / week / month, per currency)
-- [ ] Import / export (CSV, JSON)
+- [x] Import / export (CSV, JSON)
 - [x] Persist in the browser (`localStorage` via NSH's `Storage` API)

@@ -17,6 +17,12 @@ pub enum StoreError {
 
     #[error("store lock poisoned")]
     Poisoned,
+
+    /// Carrier for backend-specific errors (SQLite row failures, I/O,
+    /// schema mismatches, …) so a [`Store`] implementation can surface
+    /// them without each backend widening the enum.
+    #[error("store backend error: {0}")]
+    Backend(String),
 }
 
 impl<T> From<PoisonError<T>> for StoreError {

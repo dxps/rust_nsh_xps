@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "crates/anytrack-core",
     "crates/anytrack-app",
+    "crates/anytrack-sqlite",
 ]
 
 [workspace.package]
@@ -27,6 +28,13 @@ uuid = { version = "1", features = ["v4", "serde"] }
 # Logging
 env_logger = "0.11"
 log = "0.4"
+
+# Native SQLite backend for `Store`, used only by the `anytrack-sqlite`
+# crate. `bundled` compiles the C sqlite3 sources with the crate so there
+# is no system dependency on libsqlite3 / headers; the first native build
+# therefore takes a while. Not available on wasm32 — the web app stays on
+# NSH's localStorage-backed state.
+rusqlite = { version = "0.37", features = ["bundled"] }
 
 # UI (NSH, Rust-only). Pinned to v0.9.0 per https://github.com/longbridge/nsh/releases.
 # nsh-core is the base dependency; add `nsh-base` (widgets: Button, NavStack,
