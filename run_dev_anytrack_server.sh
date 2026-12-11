@@ -52,4 +52,4 @@ exec cargo watch \
     -w crates/anytrack-core/src \
     -w crates/anytrack-server/Cargo.toml \
     -w Cargo.toml \
-    -x "run -p anytrack-server -- $*"
+    -x "run -p anytrack-server --features live-reload -- $*"
